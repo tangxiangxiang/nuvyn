@@ -3,6 +3,7 @@ import { STORAGE_ENROLLMENT_APPLY } from '../../shared/dataIntegrity.js'
 import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { NOTE_DELETE_ATTACHMENTS_HEADER } from '../../shared/noteApiProtocol.js'
+import { LEDGER_IMPORT_BACKUP_PATH } from '../../shared/ledgerImport.js'
 import { SPEECH_ASR_PATH } from '../../shared/speechProtocol.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
@@ -45,7 +46,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
-  SPEECH_ASR_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
+  LEDGER_IMPORT_BACKUP_PATH, SPEECH_ASR_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])
@@ -112,7 +113,11 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }
   try {
-    if (!readOnlyAuth) runtime.service.maintainAuthenticatedSession(status.session.session)
+    // Preview also reads the matching Exchange snapshot. Neither request may
+    // touch last_seen_at or schedule pruning. Keep normal invalidation and CSRF.
+    const exchangeRead = method === 'POST' && c.req.path === '/api/ledger/exchange-preview'
+      || method === 'GET' && c.req.path === '/api/ledger/exchange-export'
+    if (!readOnlyAuth && !exchangeRead) runtime.service.maintainAuthenticatedSession(status.session.session)
   } catch {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }

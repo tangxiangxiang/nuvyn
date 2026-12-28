@@ -377,3 +377,192 @@ for (const width of [1280, 430]) {
     finally { db.close() }
   })
 }
+
+for (const width of [1440, 430]) {
+  test(`Ledger import workspace verifies saved backup and applies real proposal at ${width}px`, async ({ page }) => {
+    test.setTimeout(180_000)
+    page.setDefaultTimeout(15_000)
+    const { randomUUID } = await import('node:crypto')
+    const target = await start('ledger-import-' + width, 'legacy')
+    await setup(target.origin, sourceUsername, sourcePassword)
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(dark => {
+      localStorage.setItem('nuvyn.theme', dark ? 'dark' : 'light')
+      Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true })
+    }, width === 430)
+    await page.goto(target.origin)
+    await signIn(page, sourceUsername, sourcePassword)
+    await expect(page.getByTestId('account-button').filter({ visible: true }).first()).toBeVisible()
+    const api = page.request
+    const mutation = async (url: string, data: unknown) => {
+      const response = await api.post(target.origin + url, { data, headers: { Origin: target.origin, 'Idempotency-Key': randomUUID() } })
+      expect(response.status(), await response.text()).toBe(201)
+      return await response.json()
+    }
+    await mutation('/api/ledger/settings', { baseCurrency: 'CNY', timezone: 'Asia/Shanghai' })
+    const account = await mutation('/api/ledger/accounts', { name: 'Import test account', type: 'bank', nature: 'asset', currency: 'CNY', openingDate: '2020-01-01', openingBalanceMinor: 100000, note: '' })
+    const categories = await (await api.get(target.origin + '/api/ledger/categories?kind=expense')).json()
+    const destination = width === 430 ? await mutation('/api/ledger/categories', { kind: 'expense', name: 'Initial category' }) : null
+    const rows = []
+    for (let i = 0; i < (width === 1440 ? 26 : 1); i++) rows.push(await mutation('/api/ledger/transactions', {
+      type: 'expense', amountMinor: 100 + i, accountId: account.id, categoryId: categories[0].id, occurredAt: Date.now() - 1000, payee: 'Before ' + i, note: '', location: '',
+    }))
+    await page.goto(target.origin + '/ledger')
+    await page.getByTestId('account-button').filter({ visible: true }).first().click()
+    await page.getByTestId('account-ledger-exchange').click()
+    const workspace = page.getByTestId('ledger-import-workspace')
+    await expect(workspace).toBeVisible()
+    const exportEvent = page.waitForEvent('download')
+    await workspace.getByTestId('ledger-import-export').click()
+    const downloaded = await exportEvent
+    const exportPath = path.join(target.directory, 'ledger-exchange.json')
+    await downloaded.saveAs(exportPath)
+    const baseline = JSON.parse(await readFile(exportPath, 'utf8'))
+    expect(baseline.format).toBe('nuvyn-ledger-exchange')
+    const proposal = { format: 'nuvyn-ledger-changeset', version: 1,
+      baseline: { sourceLedgerId: baseline.state.sourceLedgerId, fingerprint: baseline.fingerprint },
+      changes: [...rows.map((row, i) => ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields: { payee: 'Organized ' + i } })),
+        ...(destination ? [{ kind: 'category', id: destination.id, expectedVersion: destination.version, name: 'Final category' }] : [])],
+      categoryMappings: destination ? [{ fromCategoryId: categories[0].id, toCategoryId: destination.id }] : [] }
+    const proposalFile = { name: 'changes.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(proposal)) }
+    await workspace.getByTestId('ledger-import-file').setInputFiles(proposalFile)
+    await workspace.getByTestId('ledger-import-preview').click()
+    await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
+    await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
+    const readTransaction = async (id: string) => await (await api.get(target.origin + '/api/ledger/transactions/' + id)).json()
+    expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Before 0', amountMinor: 100, version: rows[0].version })
+    if (width === 1440) {
+      await expect(workspace.getByTestId('ledger-import-difference')).toHaveCount(25)
+      const list = workspace.locator('[aria-label="完整差异列表"]')
+      expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+      await list.hover()
+      await page.mouse.wheel(0, 300)
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+      await workspace.getByRole('button', { name: '下一页' }).click()
+      await expect(workspace.getByTestId('ledger-import-difference')).toHaveCount(1)
+      await workspace.getByRole('textbox', { name: '搜索差异' }).fill('Organized 25')
+      await expect(workspace.getByTestId('ledger-import-difference')).toHaveCount(1)
+      await workspace.getByRole('textbox', { name: '搜索差异' }).clear()
+    } else {
+      const mapped = workspace.getByTestId('ledger-import-difference').filter({ hasText: 'Before 0' })
+      await expect(mapped.locator('.new-value').filter({ hasText: 'Final category' })).toBeVisible()
+      await workspace.getByRole('textbox', { name: '搜索差异' }).fill('Final category')
+      await expect(mapped).toBeVisible()
+      await workspace.getByRole('textbox', { name: '搜索差异' }).clear()
+    }
+    // Corrupt package must be rejected by the real server and cannot unlock Apply.
+    async function verifyBackup(file: string | { name: string; mimeType: string; buffer: Buffer }) {
+      await workspace.getByTestId('ledger-import-backup-file').setInputFiles(file)
+      await workspace.getByLabel('备份验证账户密码', { exact: true }).fill(sourcePassword)
+      await workspace.getByLabel('备份验证包密码', { exact: true }).fill(packagePassword)
+      await workspace.getByRole('checkbox', { name: '我已安全保存这份完整实例备份' }).check()
+      await workspace.getByTestId('ledger-import-verify-backup').click()
+    }
+    await verifyBackup({ name: 'invalid.nuvyn', mimeType: 'application/octet-stream', buffer: Buffer.alloc(120, 42) })
+    await expect(workspace.getByTestId('ledger-import-error')).toContainText('备份验证失败', { timeout: 45_000 })
+    await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
+    // Actual complete instance export, downloaded independently, then uploaded.
+    await workspace.getByText('尚无备份？Create Backup', { exact: true }).click()
+    await workspace.getByTestId('ledger-import-backup-create').click()
+    await workspace.getByLabel('备份创建账户密码', { exact: true }).fill(sourcePassword, { timeout: 45_000 })
+    await workspace.getByLabel('备份创建包密码', { exact: true }).fill(packagePassword)
+    await workspace.getByRole('checkbox', { name: '已暂停其他外部写入程序' }).check()
+    await workspace.getByRole('button', { name: '生成完整加密备份' }).click()
+    await expect(workspace.getByTestId('ledger-import-backup-download')).toBeVisible({ timeout: 45_000 })
+    const backupEvent = page.waitForEvent('download')
+    await workspace.getByTestId('ledger-import-backup-download').click()
+    const backupPath = path.join(target.directory, 'saved.nuvyn')
+    await (await backupEvent).saveAs(backupPath)
+    await verifyBackup(backupPath)
+    await expect(workspace.getByTestId('ledger-import-proof')).toBeVisible({ timeout: 45_000 })
+    await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
+    // No horizontal document overflow on the 430px view.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+    if (process.env.LEDGER_IMPORT_SCREENSHOTS) {
+      await workspace.locator('.workspace-heading').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: path.join(process.env.LEDGER_IMPORT_SCREENSHOTS, `preview-${width}.png`) })
+      await workspace.getByTestId('ledger-import-apply').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: path.join(process.env.LEDGER_IMPORT_SCREENSHOTS, `confirm-${width}.png`) })
+    }
+    await workspace.getByRole('checkbox', { name: '我已核对全部差异及财务对账，同意仅修改已确认的组织性字段。' }).check()
+    if (width === 430) {
+      // Inject a past asOf at the transport boundary so the actual server
+      // rejects an expired confirmation without waiting fifteen minutes.
+      await page.route('**/api/ledger/exchange-apply', async route => {
+        const body = route.request().postDataJSON()
+        body.asOf = new Date(Date.now() - 16 * 60_000).toISOString()
+        const response = await route.fetch({ postData: body })
+        expect(response.status()).toBe(409)
+        expect(await response.json()).toMatchObject({ code: 'ledger-exchange-preview-expired' })
+        await route.fulfill({ response })
+      }, { times: 1 })
+      await workspace.getByTestId('ledger-import-apply').click()
+      await expect(workspace.getByTestId('ledger-import-state')).toContainText('预检需要更新', { timeout: 45_000 })
+      expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Before 0', version: rows[0].version })
+      await workspace.getByText('Preview', { exact: true }).click()
+      await workspace.getByRole('button', { name: '重新预检' }).click()
+      await expect(workspace.getByTestId('ledger-import-state')).toContainText('备份已验证', { timeout: 45_000 })
+      await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
+      await workspace.getByRole('checkbox', { name: '我已核对全部差异及财务对账，同意仅修改已确认的组织性字段。' }).check()
+    }
+    let originalKey = ''
+    if (width === 1440) {
+      // Commit through the real endpoint, then deliberately lose its response.
+      // The browser must recover using exactly the same request key/body.
+      await page.route('**/api/ledger/exchange-apply', async route => {
+        originalKey = route.request().headers()['idempotency-key']!
+        const response = await route.fetch()
+        expect(response.status()).toBe(201)
+        await route.abort('failed')
+      }, { times: 1 })
+    }
+    await workspace.getByTestId('ledger-import-apply').click()
+    if (width === 1440) {
+      await expect(workspace.getByTestId('ledger-import-state')).toContainText('结果不确定', { timeout: 45_000 })
+      const applied = await readTransaction(rows[0].id)
+      expect(applied).toMatchObject({ payee: 'Organized 0', amountMinor: 100, version: rows[0].version + 1 })
+      await page.reload()
+      await expect(workspace.getByTestId('ledger-import-state')).toContainText('结果不确定')
+      await workspace.getByTestId('ledger-import-file').setInputFiles(proposalFile)
+      await workspace.getByRole('button', { name: 'History', exact: true }).press('Enter')
+      await expect(workspace.getByTestId('ledger-import-replay')).toBeEnabled()
+      const replayRequest = page.waitForRequest(r => r.url().endsWith('/api/ledger/exchange-apply'))
+      await workspace.getByTestId('ledger-import-replay').click()
+      expect((await replayRequest).headers()['idempotency-key']).toBe(originalKey)
+    }
+    await expect(workspace.getByTestId('ledger-import-receipt')).toContainText('导入已成功提交', { timeout: 45_000 })
+    expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Organized 0', amountMinor: 100, version: rows[0].version + 1 })
+    const latest = await (await api.get(target.origin + '/api/ledger/exchange-export')).json()
+    if (destination) {
+      expect(await readTransaction(rows[0].id)).toMatchObject({ categoryId: destination.id })
+      expect(latest.state.categories).toContainEqual(expect.objectContaining({ id: destination.id, name: 'Final category' }))
+    }
+    expect(latest.state.checks).toEqual(baseline.state.checks)
+    expect(latest.state.accounts.map((a: { currentBalanceMinor: number }) => a.currentBalanceMinor)).toEqual(baseline.state.accounts.map((a: { currentBalanceMinor: number }) => a.currentBalanceMinor))
+    // Neither original files, financial values nor passwords are persisted.
+    expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('nuvyn.ledger.import-pending')))).toBe(false)
+    if (width === 430) {
+      const nextProposal = { ...proposal, categoryMappings: [], baseline: { fingerprint: latest.fingerprint, sourceLedgerId: latest.state.sourceLedgerId },
+        changes: [{ kind: 'transaction', id: rows[0].id, expectedVersion: rows[0].version + 1, fields: { payee: 'Never write' } }] }
+      const nextFile = { ...proposalFile, buffer: Buffer.from(JSON.stringify(nextProposal)) }
+      await workspace.getByText('Exchange', { exact: true }).click()
+      await workspace.getByTestId('ledger-import-file').setInputFiles(nextFile)
+      await expect(workspace.getByTestId('ledger-import-receipt')).toHaveCount(0)
+      await workspace.getByTestId('ledger-import-preview').click()
+      await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
+      await workspace.getByText('Exchange', { exact: true }).click()
+      await workspace.getByRole('button', { name: '清空提案' }).click()
+      expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Organized 0', version: rows[0].version + 1 })
+      await workspace.getByTestId('ledger-import-file').setInputFiles(nextFile)
+      await workspace.getByTestId('ledger-import-preview').click()
+      await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
+      const external = await api.patch(target.origin + '/api/ledger/transactions/' + rows[0].id, {
+        data: { expectedVersion: rows[0].version + 1, note: 'External edit' }, headers: { Origin: target.origin },
+      })
+      expect(external.status()).toBe(200)
+      await workspace.getByRole('button', { name: '重新预检' }).click()
+      await expect(workspace.getByTestId('ledger-import-state')).toContainText('基线已变化', { timeout: 45_000 })
+      expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Organized 0', note: 'External edit', version: rows[0].version + 2 })
+    }
+  })
+}

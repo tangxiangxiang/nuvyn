@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { authFetch } from '../../../lib/auth-session'
 import {
+  applyLedgerChangeSet,
   createLedgerTransaction,
   getLedgerAccountBalanceTrend,
   getLedgerAccountTransactions,
@@ -47,6 +48,34 @@ const expensePayload = {
 
 describe('Ledger frontend API boundary', () => {
   beforeEach(() => mockedAuthFetch.mockReset())
+
+  it('requires a committed 201 receipt with coherent fields before resolving Apply', async () => {
+    const baseline = { fingerprint: 'a'.repeat(64), sourceLedgerId: 'b'.repeat(64) }
+    const input = {
+      changeSet: { format: 'nuvyn-ledger-changeset', version: 1, baseline, categoryMappings: [],
+        changes: [{ kind: 'account', id: 'a', expectedVersion: 1, name: 'New' }] },
+      confirmed: true, confirmedChangeSetFingerprint: 'c'.repeat(64), confirmedPlanFingerprint: 'd'.repeat(64),
+      asOf: '2026-01-01T00:00:00.000Z', backup: { backupId: '12345678-1234-4234-8234-123456789012',
+        proof: 'e'.repeat(64), expiresAt: Date.parse('2026-01-01T00:10:00.000Z') },
+    } as const
+    const receipt = {
+      status: 'applied', idempotencyKey: 'key', originalFingerprint: baseline.fingerprint,
+      resultFingerprint: 'f'.repeat(64), planFingerprint: input.confirmedPlanFingerprint,
+      backupId: input.backup.backupId, reconciliationPassed: true, committedAt: '2026-01-01T00:00:01.000Z',
+      changed: { accounts: 1, categories: 0, logicalTransactions: 0, atomicTransactions: 0, mappings: 0, noOps: 0 },
+    }
+    const send = () => applyLedgerChangeSet(input, 'key', new AbortController().signal)
+    for (const invalid of [response(receipt, 202), response({ ...receipt, error: 'failed' }, 201),
+      response({ ...receipt, resultFingerprint: baseline.fingerprint }, 201),
+      response({ ...receipt, committedAt: '2025-01-01' }, 201),
+      response({ ...receipt, changed: { ...receipt.changed, accounts: 0 } }, 201),
+      response({ ...receipt, idempotencyKey: 'other' }, 201)]) {
+      mockedAuthFetch.mockResolvedValueOnce(invalid)
+      await expect(send()).rejects.toMatchObject({ code: 'ledger-malformed-response', requiresIdempotentReplay: true })
+    }
+    mockedAuthFetch.mockResolvedValueOnce(response(receipt, 201))
+    await expect(send()).resolves.toEqual(receipt)
+  })
 
   it('builds the canonical read path and validates Settings lifecycle projection', async () => {
     mockedAuthFetch.mockResolvedValue(response({

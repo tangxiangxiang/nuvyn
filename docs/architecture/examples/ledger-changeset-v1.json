@@ -1,0 +1,40 @@
+{
+  "format": "nuvyn-ledger-changeset",
+  "version": 1,
+  "baseline": {
+    "sourceLedgerId": "977eb23766b02ea3655e2db1c71c9c20c35ccc0d83dcf648c218150f90dc71b4",
+    "fingerprint": "fcd05ba1e269b3fce9a9089b024ca532a1f818124a9ab8f2afb03384cacc7ab0"
+  },
+  "changes": [
+    {
+      "kind": "account",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+      "expectedVersion": 1,
+      "name": "工资账户"
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000060",
+      "expectedVersion": 1,
+      "fields": {
+        "payee": "工资来源",
+        "deductionNames": [
+          {
+            "id": "tax",
+            "name": "个人所得税"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000061",
+      "expectedVersion": 1,
+      "fields": {
+        "payee": "工作餐",
+        "note": "午餐"
+      }
+    }
+  ],
+  "categoryMappings": []
+}

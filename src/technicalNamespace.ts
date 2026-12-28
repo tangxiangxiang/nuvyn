@@ -21,6 +21,7 @@ const browserKeys = {
   ledgerAccountIconAvailable: 'nuvyn.ledger.account-icon.available',
   ledgerAccountIconDefault: 'nuvyn.ledger.account-icon.default',
   ledgerPendingCreate: 'nuvyn.ledger.pending-create',
+  ledgerImportPending: 'nuvyn.ledger.import-pending',
   editorFocusWidth: 'nuvyn.editor.focus-width',
   editorFontSize: 'nuvyn.editor.font-size',
   editorLineHeight: 'nuvyn.editor.line-height',

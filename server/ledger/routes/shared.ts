@@ -1,6 +1,7 @@
 import { getDb } from '../../db.js'
 import { isLedgerError, ledgerValidationError } from '../errors.js'
 import { createLedgerAnalysisExportSnapshot } from '../analysisExport.js'
+import { createLedgerExchangeSnapshot } from '../exchange.js'
 import type { LedgerReplayResult } from '../idempotency.js'
 import { createLedgerRepository } from '../repository.js'
 import { createLedgerProjections, type LedgerProjections } from '../projections.js'
@@ -8,6 +9,7 @@ import { createLedgerService, type LedgerService } from '../service.js'
 
 export type LedgerServiceFactory = () => LedgerService
 export type LedgerProjectionFactory = () => LedgerProjections
+export type LedgerExchangeExportFactory = () => ReturnType<typeof createLedgerExchangeSnapshot>
 export type LedgerAnalysisExportFactory = () => ReturnType<typeof createLedgerAnalysisExportSnapshot>
 
 export function ledgerServiceForRequest(): LedgerService {
@@ -22,6 +24,10 @@ export function ledgerProjectionsForRequest(): LedgerProjections {
 
 export function ledgerAnalysisExportForRequest(): ReturnType<typeof createLedgerAnalysisExportSnapshot> {
   return createLedgerAnalysisExportSnapshot(getDb())
+}
+
+export function ledgerExchangeExportForRequest(): ReturnType<typeof createLedgerExchangeSnapshot> {
+  return createLedgerExchangeSnapshot(getDb())
 }
 
 export async function readLedgerJson(c: any): Promise<unknown> {

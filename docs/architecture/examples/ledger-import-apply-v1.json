@@ -1,0 +1,18 @@
+{
+  "status": "applied",
+  "idempotencyKey": "example-apply",
+  "originalFingerprint": "fcd05ba1e269b3fce9a9089b024ca532a1f818124a9ab8f2afb03384cacc7ab0",
+  "resultFingerprint": "95ba74d4cae00a684a3457e7a2e5d9620af92035e10c7a939d4d68141558c911",
+  "planFingerprint": "330c0e37ec2a4757339d57b9ce0e89a44f6afedb421dfc93f404856f65a9300b",
+  "changed": {
+    "accounts": 1,
+    "categories": 0,
+    "logicalTransactions": 2,
+    "atomicTransactions": 2,
+    "mappings": 0,
+    "noOps": 0
+  },
+  "reconciliationPassed": true,
+  "backupId": "12345678-1234-4234-8234-123456789012",
+  "committedAt": "2026-12-25T01:00:01.000Z"
+}
