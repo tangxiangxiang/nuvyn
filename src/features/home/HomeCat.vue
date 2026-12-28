@@ -9,10 +9,11 @@ import runUrl from './cat-assets/run.png'
 import sprintUrl from './cat-assets/sprint.webp'
 import feedUrl from './cat-assets/feed.png'
 import turnUrl from './cat-assets/turn.webp'
+import reactionUrl from './cat-assets/reaction.webp'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
-import { interact, live, mealDuration } from './homeCatActions'
+import { interact, live, mealDuration, petReactionDuration } from './homeCatActions'
 import { createCatMotion, turnDuration, type CatMotion } from './homeCatMotion'
 import type { CatInteraction } from './homeCatBehavior'
 
@@ -23,6 +24,7 @@ const runReady = ref(false)
 const sprintReady = ref(false)
 const feedReady = ref(false)
 const turnReady = ref(false)
+const reactionReady = ref(false)
 const yarn = ref<HTMLElement | null>(null)
 const yarnArt = ref<HTMLElement | null>(null)
 const bowl = ref<HTMLElement | null>(null)
@@ -268,10 +270,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="cat-header">
     <div ref="stage" class="home-cat" :class="{ 'feed-ready': feedReady }"
-      :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms' }"
+      :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms', '--cat-reaction': petReactionDuration + 'ms' }"
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
-        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady }" aria-hidden="true">
+        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
           <div class="cat-walk">
@@ -285,6 +287,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="cat-turn-frames">
             <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
+          </div>
+          <div class="cat-reaction">
+            <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
           </div>
           <div class="cat-feed">
             <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
@@ -523,6 +528,21 @@ onBeforeUnmount(() => {
   transform-origin: 36px 17px;
   animation: cat-tail 1.55s ease-in-out;
 }
+
+/* A short hand-drawn squash, spring and settle. The original nuzzle is
+   retained until the strip loads and in reduced-motion mode. */
+.cat-reaction { display: none; position: absolute; inset: 0; overflow: hidden; }
+.cat-reaction img { display: block; width: auto; max-width: none; height: 48px; }
+@media (prefers-reduced-motion: no-preference) {
+  .home-cat[data-pose='petting'] .reaction-ready :is(.cat-sprite, .cat-detail),
+  .home-cat[data-pose='petting'] .reaction-ready::after { display: none; }
+  .home-cat[data-pose='petting'] .reaction-ready .cat-reaction { display: block; }
+  .home-cat[data-pose='petting'] .reaction-ready .cat-reaction img {
+    animation: cat-reaction-strip var(--cat-reaction) steps(7) both;
+  }
+}
+@keyframes cat-reaction-strip { from { transform: translateX(0); } to { transform: translateX(calc(96px - 100%)); } }
+
 .home-cat[data-pose='pounce'] .cat-sprite { animation: cat-pounce .44s ease-out; }
 @keyframes cat-step { 0%, 100% { background-position: var(--cat-frame); } 50% { background-position: var(--cat-step); } }
 @keyframes cat-stride { 25%, 75% { transform: translateY(var(--cat-rise)); } 50% { transform: none; } }

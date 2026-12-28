@@ -5,6 +5,7 @@ import {
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
 
 export const mealDuration = 2400
+export const petReactionDuration = 630
 const chaseCatchDuration = 120
 
 /** Leave the ball where it is. If a pose cannot reach it, don't pull it
@@ -117,7 +118,7 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
   feedHold?: AbortSignal) {
   if (action === 'pet') {
     scene.pose('petting')
-    await pause(stationary ? 650 : 1550, signal)
+    await pause(stationary ? 650 : petReactionDuration + 200, signal)
     return
   }
 

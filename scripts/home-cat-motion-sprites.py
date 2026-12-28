@@ -2,6 +2,7 @@
 """Offline sprite packing and motion interpolation; no browser dependencies.
 
 Usage: python scripts/home-cat-motion-sprites.py [TURN_SHEET.png] [ASSET_DIR]
+       python scripts/home-cat-motion-sprites.py --reaction SHEET.png [ASSET_DIR]
 The walk midpoint frames are derived from the original 24-frame walk.png.
 The optional turn sheet is the three-pose transparent reference art.
 """
@@ -15,6 +16,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates, median_filter, label
 
 WALK_SHA = '30c25f6d83400932742a36754a80b969f6494091967e1076b8173052c5714628'
 TURN_SHA = '1bb6a4d2982cc315116cca6e78d2959df2b2ae674b85d007fa7d27d8b74d1abf'
+REACTION_SHA = 'c988d4d5860e1f8fe2c56782b6c9a30cbfadc22eb69786e68c8e6f974e3bb362'
 
 
 def load_rgba(image):
@@ -116,8 +118,42 @@ def turn_sprites(source_path, output):
     strip.save(output / 'turn.webp', lossless=True, method=6)
 
 
+def reaction_sprites(source_path, output):
+    if hashlib.sha256(source_path.read_bytes()).hexdigest() != REACTION_SHA:
+        raise ValueError('Expected the eight-frame reaction source sheet')
+    with Image.open(source_path) as source, Image.open(output / 'poses.webp') as atlas:
+        if source.mode != 'RGBA' or source.size != (2172, 724):
+            raise ValueError('Unexpected reaction sheet dimensions')
+        idle = atlas.crop((0, 0, 192, 96)).convert('RGBA')
+        strip = Image.new('RGBA', (8 * 192, 96))
+        strip.paste(idle, (0, 0))
+        strip.paste(idle, (7 * 192, 0))
+        # Uniformly size the generated poses. The two airborne frames rise
+        # by different amounts; all planted poses share the idle ground line.
+        bottoms = (94, 94, 88, 78, 94, 94)
+        for index, bottom in enumerate(bottoms, 1):
+            row, col = divmod(index, 4)
+            tile = source.crop((col * 543, row * 362, (col + 1) * 543, (row + 1) * 362))
+            tile.putalpha(tile.getchannel('A').point(lambda value: value if value >= 24 else 0))
+            bounds = tile.getchannel('A').getbbox()
+            if bounds is None:
+                raise ValueError('Empty reaction frame')
+            sprite = tile.crop(bounds)
+            sprite = sprite.resize((round(sprite.width * .30), round(sprite.height * .30)), Image.Resampling.LANCZOS)
+            if sprite.height > bottom or sprite.width >= 192:
+                raise ValueError('Reaction frame exceeds the display slot')
+            frame = Image.new('RGBA', (192, 96))
+            frame.paste(sprite, ((192 - sprite.width) // 2, bottom - sprite.height))
+            strip.paste(frame, (index * 192, 0))
+        strip.save(output / 'reaction.webp', lossless=True, method=6)
+
+
 if __name__ == '__main__':
-    output = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('src/features/home/cat-assets')
-    walk_sprites(output)
-    if len(sys.argv) > 1:
-        turn_sprites(Path(sys.argv[1]), output)
+    if len(sys.argv) > 2 and sys.argv[1] == '--reaction':
+        output = Path(sys.argv[3]) if len(sys.argv) > 3 else Path('src/features/home/cat-assets')
+        reaction_sprites(Path(sys.argv[2]), output)
+    else:
+        output = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('src/features/home/cat-assets')
+        walk_sprites(output)
+        if len(sys.argv) > 1:
+            turn_sprites(Path(sys.argv[1]), output)

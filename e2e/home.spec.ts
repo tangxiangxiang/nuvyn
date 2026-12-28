@@ -601,6 +601,86 @@ test('Cat interactions interrupt each other without queued actions or extra obje
   expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
 
+test('Home cat plays a bounded elastic reaction without changing the original idle size', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const cat = page.getByRole('button', { name: '抚摸小猫', exact: true })
+  const track = stage.locator('.cat-track')
+  await expect(stage.locator('.cat-drawing')).toHaveClass(/reaction-ready/)
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  const originalTrack = await track.boundingBox()
+  await cat.click()
+  const playback = await (await page.waitForFunction(() => {
+    const image = document.querySelector<HTMLImageElement>('.home-cat[data-pose="petting"] .cat-reaction img')
+    if (!image?.clientWidth || !image.complete) return false
+    const animation = image.getAnimations()[0]
+    if (!animation?.effect) return false
+    return {
+      width: image.naturalWidth, height: image.naturalHeight,
+      duration: Number(animation.effect.getTiming().duration),
+      iterations: animation.effect.getTiming().iterations,
+      slotWidth: image.clientWidth / 8, slotHeight: image.clientHeight,
+      timing: getComputedStyle(image).animationTimingFunction,
+      originalHidden: getComputedStyle(document.querySelector('.cat-sprite')!).display === 'none',
+    }
+  }, undefined, { polling: 'raf' })).jsonValue()
+  expect(playback).toMatchObject({
+    width: 1536, height: 96, duration: 630, iterations: 1,
+    slotWidth: 96, slotHeight: 48, originalHidden: true,
+  })
+  expect(playback && playback.timing).toContain('steps(7')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  expect(await track.boundingBox()).toEqual(originalTrack)
+
+  const frames = await stage.evaluate(async el => {
+    const atlas = new Image()
+    atlas.src = getComputedStyle(el.querySelector('.cat-sprite')!).backgroundImage.slice(5, -2)
+    const strip = el.querySelector<HTMLImageElement>('.cat-reaction img')!
+    await Promise.all([atlas.decode(), strip.decode()])
+    const canvas = document.createElement('canvas')
+    canvas.width = 192
+    canvas.height = 96
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    function pixels(img: HTMLImageElement, x: number) {
+      ctx.clearRect(0, 0, 192, 96)
+      ctx.drawImage(img, -x, 0)
+      return ctx.getImageData(0, 0, 192, 96).data
+    }
+    const idle = pixels(atlas, 0)
+    const poses = Array.from({ length: 8 }, (_, i) => {
+      const data = pixels(strip, i * 192)
+      let left = 192, right = 0, top = 96, bottom = 0, area = 0
+      for (let j = 3; j < data.length; j += 4) {
+        if (data[j]! < 128) continue
+        const x = ((j - 3) / 4) % 192, y = Math.floor((j - 3) / (192 * 4))
+        left = Math.min(left, x); right = Math.max(right, x)
+        top = Math.min(top, y); bottom = Math.max(bottom, y); area++
+      }
+      return { exactIdle: data.every((v, j) => v === idle[j]), left, right, top, bottom, area }
+    })
+    return poses
+  })
+  expect(frames[0]!.exactIdle).toBe(true)
+  expect(frames[7]!.exactIdle).toBe(true)
+  for (const frame of frames) {
+    expect(frame.left).toBeGreaterThan(0)
+    expect(frame.right).toBeLessThan(191)
+    expect(frame.top).toBeGreaterThan(0)
+    expect(frame.area).toBeGreaterThan(2400)
+  }
+  for (const index of [1, 2, 5, 6]) expect(Math.abs(frames[index]!.bottom - frames[0]!.bottom)).toBeLessThanOrEqual(1)
+  expect(frames[3]!.bottom).toBeLessThan(frames[0]!.bottom)
+  expect(frames[4]!.bottom).toBeLessThan(frames[3]!.bottom)
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await cat.click()
+  await expect(stage).toHaveAttribute('data-pose', 'petting')
+  await expect(stage.locator('.cat-reaction')).toBeHidden()
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+})
+
 test('Home cat and yarn respond directly and long-press dragging stays inside the lane', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')

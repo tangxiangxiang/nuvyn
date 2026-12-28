@@ -69,8 +69,17 @@ The independent ball is 13px across including padding
 to match the 10–12px visible yarn in the baked poses. The sleeping pose includes
 yarn in the original art and is used only when the ball is nearby.
 
-Click the cat to use the existing petting pose, or click the independent yarn
-ball to start yarn play. Holding the ball for 350 ms enables horizontal dragging
+Click the cat or use Pet to play a short retro hand-drawn reaction:
+anticipation, squash, a two-pose airborne spring, soft landing and nuzzle.
+The transparent 2172×724 eight-key-pose source `retro-reaction-source.png`
+has SHA-256 `c988d4d5860e1f8fe2c56782b6c9a30cbfadc22eb69786e68c8e6f974e3bb362`.
+Rebuild `reaction.webp` (1536×96) with
+`python scripts/home-cat-motion-sprites.py --reaction SHEET.png [ASSET_DIR]`.
+The start and end are exact idle atlas pixels. Six intermediate poses share
+one scale; planted feet align at the idle ground and the two lifted poses
+rise separately. The one-shot 630ms strip stays inside the existing 96×48
+slot. Until it loads, or under reduced motion, use the original nuzzle.
+Click the independent yarn ball to start yarn play. Holding the ball for 350 ms enables horizontal dragging
 inside the lane, bounded so the cat can still reach it. Release leaves the ball
 in place; Escape, pointer cancellation, resize and unmount release the gesture.
 Keyboard users can activate both controls and move the ball with arrow keys.
