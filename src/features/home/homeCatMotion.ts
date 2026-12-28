@@ -1,4 +1,4 @@
-import { clampCatPosition, planBowlServing, planStride, spriteFor, yarnAnchor, type CatDirection, type CatPose, type YarnPose } from './homeCatBehavior'
+import { clampCatPosition, planBowlServing, planStride, spriteFor, yarnAnchor, type CatDirection, type CatPose, type PetRestPose, type YarnPose } from './homeCatBehavior'
 
 export interface CatElements {
   stage: HTMLElement
@@ -99,8 +99,11 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     place(bowl, offset(bowl))
   }
 
-  function pose(next: CatPose) {
-    const { frame, step } = spriteFor(next)
+  function pose(next: CatPose, petRest?: PetRestPose) {
+    const rest = next === 'petting' ? petRest : undefined
+    if (rest) stage.dataset.petRest = rest
+    else delete stage.dataset.petRest
+    const { frame, step } = spriteFor(rest ?? next)
     if (next !== 'turn') delete stage.dataset.turnFrom
     // Embedding the ball does not always lead to travel (e.g. at the
     // lane edge). Don't inherit a previous walk's stride count; carry()

@@ -576,6 +576,33 @@ describe('Home cat motion ownership', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  for (const rest of ['sit', 'nap'] as const) {
+    it(`keeps the ${rest} atlas pose while petting and resumes the same rest`, async () => {
+      const { stage, scene, cat, yarn } = setup()
+      scene.pose(rest)
+      const initial = stage.style.getPropertyValue('--cat-frame')
+      const catX = cat.style.transform
+      const ballX = yarn.style.transform
+      const pet = interact(scene, 'pet', false, new AbortController().signal, undefined, rest)
+      expect(stage.dataset.pose).toBe('petting')
+      expect(stage.dataset.petRest).toBe(rest)
+      expect(stage.style.getPropertyValue('--cat-frame')).toBe(initial)
+      expect(cat.style.transform).toBe(catX)
+      expect(yarn.style.transform).toBe(ballX)
+      await vi.runAllTimersAsync()
+      await pet
+      const owner = new AbortController()
+      scene.reset()
+      expect(stage.dataset.petRest).toBeUndefined()
+      const next = live(scene, owner.signal, rest)
+      expect(stage.dataset.pose).toBe(rest)
+      expect(stage.style.getPropertyValue('--cat-frame')).toBe(initial)
+      owner.abort()
+      await expect(next).rejects.toBe(owner.signal.reason)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  }
+
   it('clears the autonomous pause immediately and leaves only the replacement interaction', async () => {
     const { stage, scene } = setup()
     const auto = new AbortController()

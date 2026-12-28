@@ -1,6 +1,6 @@
 import {
   chooseCatAction, chooseCatTarget, chooseYarnAction, chooseYarnFollowup, chooseYarnOpening, planChase, planStride, planYarnApproach, randomBetween,
-  yarnAnchor, type CatAction, type CatAttention, type CatInteraction, type YarnAction, type YarnPose,
+  yarnAnchor, type CatAction, type CatAttention, type CatInteraction, type PetRestPose, type YarnAction, type YarnPose,
 } from './homeCatBehavior'
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
 
@@ -88,8 +88,8 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
   return true
 }
 
-export async function live(scene: CatMotion, signal: AbortSignal) {
-  scene.pose('idle')
+export async function live(scene: CatMotion, signal: AbortSignal, initialRest?: PetRestPose) {
+  scene.pose(initialRest ?? 'idle')
   await pause(randomBetween(2400, 4800), signal)
   let last: CatAction | undefined
   while (!signal.aborted) {
@@ -154,9 +154,9 @@ export async function watch(scene: CatMotion, target: CatAttention, release: Abo
 }
 
 export async function interact(scene: CatMotion, action: CatInteraction, stationary: boolean, signal: AbortSignal,
-  feedHold?: AbortSignal) {
+  feedHold?: AbortSignal, petRest?: PetRestPose) {
   if (action === 'pet') {
-    scene.pose('petting')
+    scene.pose('petting', petRest)
     await pause(stationary ? 650 : petReactionDuration + 200, signal)
     return
   }

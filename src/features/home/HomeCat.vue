@@ -15,7 +15,7 @@ import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
 import { interact, live, watch, mealDuration, petReactionDuration } from './homeCatActions'
 import { createCatMotion, turnDuration, type CatMotion } from './homeCatMotion'
-import { chooseCatAttention, yarnAnchor, type CatAttention, type CatInteraction, type CatPose } from './homeCatBehavior'
+import { chooseCatAttention, yarnAnchor, type CatAttention, type CatInteraction, type CatPose, type PetRestPose } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
@@ -115,7 +115,7 @@ let attentionTarget: CatAttention | undefined
 let pointerNear: { x: number; y: number } | undefined
 let attentionCooldown = 0
 let feedHold: { pointerId: number; element: HTMLElement; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
-let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number } | undefined
+let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number; rest?: PetRestPose } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
 
 function releaseFeed() {
@@ -261,31 +261,43 @@ function clearCatGesture() {
   if (gesture.element.hasPointerCapture(gesture.pointerId)) gesture.element.releasePointerCapture(gesture.pointerId)
 }
 
-function settleCat(action: CatInteraction | null = null) {
+function restingPosture(): PetRestPose | undefined {
+  const pose = stage.value?.dataset.pose
+  const rest = pose === 'petting' ? stage.value?.dataset.petRest : pose
+  // Waking from sleep releases the baked yarn; keep the matching
+  // independent nap posture without showing the toy twice.
+  return rest === 'sit' ? 'sit' : rest === 'nap' || rest === 'sleep' ? 'nap' : undefined
+}
+
+function settleCat(action: CatInteraction | null = null, rest?: PetRestPose) {
   const height = scene?.catLift ?? 0
   const drop = suspend()
   if (active() && scene) {
-    if (action || (height > .5 && !reduced?.matches && scene.width >= 96)) start(scene, action, drop, height)
-    else syncActivity()
+    if (action || (height > .5 && !reduced?.matches && scene.width >= 96)) start(scene, action, drop, height, rest)
+    else syncActivity(rest)
   }
 }
 
 function cancelCat() {
-  if (catGesture) settleCat()
+  if (catGesture) settleCat(null, catDragging.value ? undefined : catGesture.rest)
 }
 
 function pressCat(event: PointerEvent) {
   if (!event.isPrimary || event.button !== 0 || !active() || !scene || catGesture || !(event.currentTarget instanceof HTMLElement)) return
   const element = event.currentTarget
   const previousLift = scene.catLift
+  const rest = restingPosture()
   suspend()
   element.setPointerCapture(event.pointerId)
+  // A tap on a resting kitten should not stand it up before the user has
+  // lifted a finger. Long press still transitions to the normal held art.
+  if (rest) scene.pose(rest)
   // A re-grab during landing holds the current altitude without snapping.
   if (previousLift > .5) {
     scene.pose('held')
     scene.setCatLift(previousLift)
   }
-  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, origin: scene.x, lift: previousLift, timer: 0 }
+  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, origin: scene.x, lift: previousLift, timer: 0, rest }
   catGesture = gesture
   gesture.timer = window.setTimeout(() => {
     if (catGesture !== gesture || !active() || !scene) return
@@ -311,7 +323,7 @@ function endCat(event: PointerEvent) {
   const tap = !dragged && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= ballMoveTolerance
   if (dragged) moveCat(event)
   clearCatGesture()
-  settleCat(tap ? 'pet' : null)
+  settleCat(tap ? 'pet' : null, tap ? gesture.rest : undefined)
 }
 
 function cancelCatPointer(event: PointerEvent) {
@@ -411,7 +423,7 @@ function active() {
   return visible && !document.hidden && scene && scene.width > 0
 }
 
-function syncActivity() {
+function syncActivity(initialRest?: PetRestPose) {
   if (!active()) {
     suspend()
     return
@@ -420,31 +432,31 @@ function syncActivity() {
   // The static atlas and meal art work without the larger motion strips.
   // Mount those strips only once, when this visible cat can actually move.
   motionAssets.value = true
-  if (!life && !ballGesture && !catGesture && scene && scene.width >= 96) start(scene, null)
+  if (!life && !ballGesture && !catGesture && scene && scene.width >= 96) start(scene, null, 0, 0, initialRest)
 }
 
-function start(motion: CatMotion, action: CatInteraction | null, drop = 0, catDrop = 0) {
+function start(motion: CatMotion, action: CatInteraction | null, drop = 0, catDrop = 0, rest?: PetRestPose) {
   const owner = new AbortController()
   life = owner
   interaction.value = action
   const stationary = reduced?.matches === true || motion.limit < 20
-  const perform = () => action ? interact(motion, action, stationary, owner.signal, feedHold?.controller.signal) : live(motion, owner.signal)
+  const perform = () => action ? interact(motion, action, stationary, owner.signal, feedHold?.controller.signal, rest) : live(motion, owner.signal, rest)
   const landing = !stationary && drop < -.5 ? motion.drop(drop, owner.signal) : undefined
   // A new ball interaction must wait for the old toss to land. Petting and
   // feeding can respond immediately because they do not animate the ball.
   const catLanding = !stationary && catDrop > .5 ? motion.landCat(catDrop, owner.signal) : undefined
   const before = [catLanding, action === 'tease' ? landing : undefined].filter(Boolean)
   const task = before.length ? Promise.all(before).then(perform) : perform()
-  finishOwned(owner, Promise.all([task, landing]))
+  finishOwned(owner, Promise.all([task, landing]), action === 'pet' ? rest : undefined)
 }
 
-function finishOwned(owner: AbortController, task: Promise<unknown>) {
+function finishOwned(owner: AbortController, task: Promise<unknown>, rest?: PetRestPose) {
   void task.catch(error => {
     if (!owner.signal.aborted) console.warn('Home cat animation interrupted', error)
   }).finally(() => {
     if (life !== owner) return
     suspend()
-    syncActivity()
+    syncActivity(rest)
   })
 }
 
@@ -457,8 +469,13 @@ function runInteraction(action: CatInteraction) {
     }
     return
   }
+  const rest = action === 'pet' ? restingPosture() : undefined
   const drop = suspend()
-  start(scene, action, drop)
+  start(scene, action, drop, 0, rest)
+}
+
+function onVisibilityChange() {
+  syncActivity()
 }
 
 function onMotionPreferenceChange() {
@@ -484,7 +501,7 @@ onMounted(() => {
   })
   intersection.observe(element)
   reduced.addEventListener('change', onMotionPreferenceChange)
-  document.addEventListener('visibilitychange', syncActivity)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('blur', cancelPointerInteractions)
 })
 
@@ -492,7 +509,7 @@ onBeforeUnmount(() => {
   resize?.disconnect()
   intersection?.disconnect()
   reduced?.removeEventListener('change', onMotionPreferenceChange)
-  document.removeEventListener('visibilitychange', syncActivity)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', cancelPointerInteractions)
   suspend()
   pendingArt.clear()
@@ -860,6 +877,20 @@ onBeforeUnmount(() => {
   .home-cat[data-pose='petting'] .rest-ready .cat-rest img {
     animation: cat-pet-blink var(--cat-pet) both;
   }
+}
+.home-cat[data-pose='petting'][data-pet-rest='sit'] .cat-rest img { top: -48px; }
+.home-cat[data-pose='petting'][data-pet-rest='nap'] .cat-rest img { top: -96px; }
+.home-cat[data-pose='petting'][data-pet-rest='nap'] .rest-ready .cat-rest { animation-name: cat-pet-calm; }
+.home-cat[data-pose='petting'][data-pet-rest] .cat-sprite {
+  clip-path: none;
+  transform-origin: center bottom;
+  animation: cat-pet-calm var(--cat-pet) ease-in-out both;
+}
+.home-cat[data-pose='petting'][data-pet-rest] .cat-detail,
+.home-cat[data-pose='petting'][data-pet-rest] .cat-drawing::after { display: none; }
+@keyframes cat-pet-calm {
+  0%, 100% { transform: none; }
+  38%, 65% { transform: scaleY(.98); }
 }
 @keyframes cat-pet-blink {
   0% { transform: translateX(-2496px); animation-timing-function: steps(4); }

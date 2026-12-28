@@ -89,7 +89,10 @@ existing resting atlas uses frames 26–33 of its standing row for a slow
 blink, holds frame 30 briefly, and adds a slight lean about the planted
 paws. No vertical take-off, shadow change, surprise symbol, or extra
 asset request. The original closed-eye nuzzle remains the static/reduced
-motion fallback.
+motion fallback. A seated kitten keeps the same seated row when petted;
+a napping or yarn-sleeping kitten keeps the independent nap posture,
+releasing the baked yarn exactly once. Rest resumes in the same pose
+without an intermediate standing frame. Long press still lifts the cat.
 
 Historical jump artwork (retained for source history, no longer used by Pet):
 crouched anticipation, hind-paw push-off, horizontal four-foot hop, forepaw

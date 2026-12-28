@@ -5,6 +5,7 @@ type DailyPose = typeof dailyPoses[number]
 export type CatAction = 'idle' | 'sit' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
 export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
+export type PetRestPose = 'sit' | 'nap'
 export type CatPose = Exclude<CatAction, 'play'> | 'nap' | 'held' | 'watch' | 'watch-return' | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
 export type CatAttention = CatDirection | 'front'
