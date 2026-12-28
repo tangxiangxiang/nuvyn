@@ -331,15 +331,28 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   const stage = page.locator('.home-cat')
-  await expect(stage).toHaveAttribute('data-pose', 'sprint', { timeout: 8000 })
-  const strip = stage.locator('.cat-sprint img')
-  await expect(strip).toBeVisible()
-  const playback = await strip.evaluate((image: HTMLImageElement) => ({
-    width: image.naturalWidth, height: image.naturalHeight, slotWidth: image.clientWidth / 16,
-    slotHeight: image.clientHeight, steps: getComputedStyle(image).animationTimingFunction,
-  }))
+  // The sprint is brief: capture the rendered strip and the running native
+  // travel in the same browser frame, rather than several locator round trips.
+  const playback = await (await page.waitForFunction(() => {
+    const image = document.querySelector<HTMLImageElement>('.home-cat[data-pose="sprint"] .cat-sprint img')
+    if (!image?.complete || !image.clientWidth || !image.naturalWidth) return false
+    const travel = image.closest('.cat-track')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
+    if (!travel) return false
+    const style = getComputedStyle(image)
+    const positions = travel.getKeyframes().map(frame => new DOMMatrixReadOnly(String(frame.transform)).m41)
+    return {
+      width: image.naturalWidth, height: image.naturalHeight, slotWidth: image.clientWidth / 16,
+      slotHeight: image.clientHeight, steps: style.animationTimingFunction,
+      duration: Number(travel.getTiming().duration), distance: Math.abs(positions.at(-1)! - positions[0]!),
+      period: parseFloat(style.animationDuration) * 1000,
+    }
+  }, undefined, { polling: 'raf', timeout: 8000 })).jsonValue()
+  expect(playback).toBeTruthy()
+  if (!playback) throw new Error('Sprint animation was not observed')
   expect(playback).toMatchObject({ width: 3072, height: 96, slotWidth: 96, slotHeight: 48 })
   expect(playback.steps).toContain('steps(16')
+  expect(playback.distance / playback.duration).toBeGreaterThanOrEqual(.28)
+  expect(playback.duration / playback.period).toBeCloseTo(Math.round(playback.duration / playback.period))
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   const { idle, sprint } = await stage.evaluate(async el => {
     const atlas = new Image()
@@ -375,19 +388,26 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
     return { idle: measure(atlas, 0), sprint: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192)) }
   })
   for (const frame of sprint) {
-    // The stretched running silhouette is wider, but head height and ground
-    // are comparable. Do not scale its padded 256px source canvas to fit.
+    // The running silhouette may extend, but the body must remain compact
+    // and the visible head scale must match the standing pose.
     expect(frame.area / idle.area).toBeGreaterThan(1)
-    expect(frame.area / idle.area).toBeLessThan(1.55)
-    expect(frame.height / idle.height).toBeGreaterThan(.9)
+    expect(frame.area / idle.area).toBeLessThan(1.3)
+    // A gathered or airborne kitten can be shorter than a standing kitten.
+    // Head size still has the same lower bound; grounded endpoint heights
+    // are checked separately to prevent the old apparent shrink on stopping.
+    expect(frame.height / idle.height).toBeGreaterThan(.85)
     expect(frame.height / idle.height).toBeLessThan(1.15)
     expect(frame.eyeHeight / idle.eyeHeight).toBeGreaterThanOrEqual(.85)
     expect(frame.eyeHeight / idle.eyeHeight).toBeLessThanOrEqual(1.15)
     expect(frame.eyeWidth / idle.eyeWidth).toBeGreaterThanOrEqual(.8)
+    expect(frame.eyeWidth / idle.eyeWidth).toBeLessThanOrEqual(1.15)
     expect(frame.left).toBeGreaterThan(0)
     expect(frame.right).toBeLessThan(191)
   }
-  for (const contact of [sprint[0]!, sprint[15]!]) expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
+  for (const contact of [sprint[0]!, sprint[15]!]) {
+    expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
+    expect(contact.height / idle.height).toBeGreaterThan(.9)
+  }
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {

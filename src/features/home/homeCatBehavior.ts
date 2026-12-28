@@ -97,8 +97,10 @@ export function planStride(distance: number, run: boolean) {
   // A longer dash uses the stretched-tail sprint; short chases keep the
   // existing run. Timing and pose share this single gait decision.
   const gait = run ? (span >= 130 ? 'sprint' : 'run') : 'walk'
-  const strideLength = gait === 'sprint' ? 56 : run ? 40 : 21
-  const speed = gait === 'sprint' ? .2 : run ? .145 : .048
+  // A gallop covers more ground per cycle. Increase the stride as well
+  // as the travel speed so the 16-frame strip needn't skip frames at 60 Hz.
+  const strideLength = gait === 'sprint' ? 84 : run ? 40 : 21
+  const speed = gait === 'sprint' ? .3 : run ? .145 : .048
   // Complete the final step before planting the feet. Each cycle has two contacts.
   const cycles = Math.max(1, Math.round(span / strideLength))
   const period = Math.min(span / cycles / speed, run ? 290 : 510)

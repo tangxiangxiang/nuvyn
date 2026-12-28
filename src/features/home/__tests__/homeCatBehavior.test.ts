@@ -65,9 +65,16 @@ describe('Home cat behavior', () => {
     expect(planStride(-130, true).gait).toBe('sprint')
     expect(planStride(180, false).gait).toBe('walk')
     const sprint = planStride(180, true)
-    expect(sprint.duration).toBeLessThan(1000)
-    expect(sprint.step).toBeGreaterThanOrEqual(16 * 1000 / 60)
-    expect(sprint.duration / sprint.step).toBeCloseTo(Math.round(sprint.duration / sprint.step))
+    expect(sprint.duration).toBeLessThanOrEqual(600)
+    for (const distance of [180, -420, 600, 1000]) {
+      const stride = planStride(distance, true)
+      const speed = Math.abs(distance) / stride.duration
+      expect(speed).toBeGreaterThanOrEqual(.28)
+      expect(speed).toBeLessThanOrEqual(.35)
+      expect(stride.step).toBeGreaterThanOrEqual(16 * 1000 / 60)
+      expect(stride.duration / stride.step).toBeCloseTo(Math.round(stride.duration / stride.step))
+    }
+    expect(planStride(80, true)).toEqual({ gait: 'run', step: 40 / .145, duration: 80 / .145 })
     expect(spriteFor('sprint')).toEqual(spriteFor('run')) // loaded-strip fallback
   })
 
