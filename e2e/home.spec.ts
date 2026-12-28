@@ -93,30 +93,31 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
   await expect(page.locator('body')).toHaveCSS('scrollbar-width', 'thin')
 })
 
-test('Home cat disclosure replaces navbar search and keeps chrome aligned', async ({ page }, testInfo) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.goto('/')
-  const root = page.locator('html')
-  const header = page.locator('.home-page-heading')
-  const stage = header.locator('.home-cat')
-  const navbar = page.locator('.navbar')
-  const controls = navbar.getByRole('group', { name: '小黑猫互动' })
-  const themeButton = navbar.locator('.theme-toggle')
-  const accountButton = navbar.locator('.ab-btn-account')
-  const paw = controls.getByRole('button', { name: '互动选项' })
-  const actions = page.locator('.cat-actions')
+for (const width of [1280, 1440, 1920, 2560]) {
+  test(`Home cat disclosure replaces navbar search and keeps chrome aligned at ${width}px`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const root = page.locator('html')
+    const header = page.locator('.home-page-heading')
+    const stage = header.locator('.home-cat')
+    const navbar = page.locator('.navbar')
+    const controls = navbar.getByRole('group', { name: '小黑猫互动' })
+    const themeButton = navbar.locator('.theme-toggle')
+    const accountButton = navbar.locator('.ab-btn-account')
+    const paw = controls.getByRole('button', { name: '互动选项' })
+    const actions = page.locator('.cat-actions')
 
-  await expect(navbar.locator('.nav-search')).toHaveCount(0)
-  await expect(header.locator('.cat-controls')).toHaveCount(0)
-  await expect(paw).toHaveAttribute('aria-expanded', 'false')
-  await expect(controls.getByRole('button')).toHaveCount(1)
-  await expect(actions).toBeHidden()
+    await expect(navbar.locator('.nav-search')).toHaveCount(0)
+    await expect(header.locator('.cat-controls')).toHaveCount(0)
+    await expect(paw).toHaveAttribute('aria-expanded', 'false')
+    await expect(controls.getByRole('button')).toHaveCount(1)
+    await expect(actions).toBeHidden()
 
-  for (const theme of ['light', 'dark']) {
-    if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
-    await expect(root).toHaveAttribute('data-theme', theme)
-    for (const width of [1280, 1440, 1920, 2560]) {
-      await page.setViewportSize({ width, height: 900 })
+    for (const theme of ['light', 'dark']) {
+      if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+      await expect(root).toHaveAttribute('data-theme', theme)
       const boxes = () => Promise.all([paw.boundingBox(), themeButton.boundingBox(), accountButton.boundingBox(), header.boundingBox(), stage.boundingBox()])
       const original = await boxes()
       expect((await controls.boundingBox())!.width).toBe(28)
@@ -166,8 +167,8 @@ test('Home cat disclosure replaces navbar search and keeps chrome aligned', asyn
         await page.screenshot({ path: testInfo.outputPath(`home-${theme}-cat-collapsed.png`), fullPage: true })
       }
     }
-  }
-})
+  })
+}
 
 test('Home cat disclosure supports keyboard dismissal and resets on navigation', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -721,7 +722,7 @@ test('Home cat sprints near 130px at the intended speed and lands without runnin
   await expect(stage.locator('.cat-sprint img')).toBeHidden()
 })
 
-test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
+test('Home cat moves independently of yarn through the full walk cycle', async ({ page }) => {
   await page.addInitScript(() => {
     // Select Walk, then a sufficiently long target to exercise the opening
     // and the entire four-stride steady loop without cheating its end time.
@@ -732,8 +733,9 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
       return index === 1 ? .95 : .55
     }
   })
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const header = page.locator('.home-page-heading')
   const stage = header.locator('.home-cat')
   const cat = stage.locator('.cat-track')
@@ -748,15 +750,15 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   const initialYarn = await yarn.boundingBox()
   const initialHeader = await header.boundingBox()
 
-  await expect(stage).toHaveAttribute('data-pose', 'walk', { timeout: 7000 })
-  const strip = cat.locator('.cat-walk img')
-  await expect(strip).toBeVisible()
-  await expect(cat.locator('.cat-sprite, .cat-detail').filter({ visible: true })).toHaveCount(0)
-  const frames = await strip.evaluate(el => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const observed = await page.waitForFunction(() => {
+    const el = document.querySelector<HTMLImageElement>('.home-cat[data-pose="walk"] .cat-walk img')
+    if (!el?.offsetWidth || !el.naturalWidth) return false
     const [start, loop] = el.getAnimations()
+    if (!start || !loop) return false
     const period = parseFloat(getComputedStyle(el).getPropertyValue('--cat-period'))
     const width = el.parentElement!.clientWidth
-    const animations = [start!, loop!]
+    const animations = [start, loop]
     const elapsed = animations.map(animation => animation.currentTime)
     const travel = el.closest('.cat-track')!.getAnimations()[0]?.effect
     const planned = Number(travel?.getTiming().duration)
@@ -773,21 +775,45 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
       return Math.abs(new DOMMatrixReadOnly(getComputedStyle(el).transform).m41 / width)
     })
     animations.forEach((animation, i) => { animation.currentTime = elapsed[i]!; animation.play() })
-    return { frames, planned, scheduled }
-  })
+    const fallback = [...el.closest('.cat-track')!.querySelectorAll('.cat-sprite, .cat-detail')]
+      .filter(node => getComputedStyle(node).display !== 'none' && node.getBoundingClientRect().width > 0).length
+    return { frames, planned, scheduled, natural: [el.naturalWidth, el.naturalHeight], fallback }
+  }, undefined, { timeout: 7000, polling: 'raf' })
+  const frames = await observed.jsonValue()
+  await observed.dispose()
+  expect(frames.fallback).toBe(0)
   expect(frames.scheduled).toBeCloseTo(frames.planned, 0)
   for (const [index, frame] of frames.frames.entries()) expect(frame).toBeCloseTo(index === 48 ? 16 : index)
-  expect(await strip.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([48 * 106, 96])
+  expect(frames.natural).toEqual([48 * 106, 96])
   await expect.poll(async () => (await cat.boundingBox())!.x - initialCat!.x).toBeGreaterThan(8)
   expect(await yarn.boundingBox()).toEqual(initialYarn)
   expect(await header.boundingBox()).toEqual(initialHeader)
+})
 
+test('Home cat stops safely on resize, visibility or reduced motion', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .55 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const moving = await page.waitForFunction(() => {
+    const motion = document.querySelector('.home-cat[data-pose="walk"] .cat-track')?.getAnimations()[0]
+    if (!motion) return false
+    // Prevent natural completion from masking a missing pause/cleanup.
+    motion.pause()
+    return motion
+  }, undefined, { timeout: 7000, polling: 'raf' })
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await expect(stage).toHaveAttribute('data-pose', 'static')
   await expect.poll(() => stage.evaluate(node => node.getAnimations({ subtree: true }).length)).toBe(0)
+  expect(await moving.evaluate(animation => animation.playState)).toBe('idle')
+  await moving.dispose()
   await page.evaluate(() => {
     Reflect.deleteProperty(document, 'hidden')
     document.dispatchEvent(new Event('visibilitychange'))
@@ -822,52 +848,91 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
 
 test('Home cat yawns without additional objects without moving the track or hiding the yarn', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .75 })
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const stage = page.locator('.home-cat')
-  const cat = stage.locator('.cat-track')
-  const sprite = cat.locator('.cat-sprite')
-  await expect(stage).toHaveAttribute('data-pose', 'idle')
-  const initialTrack = await cat.boundingBox()
-  await expect(stage).toHaveAttribute('data-pose', 'yawn', { timeout: 7000 })
-  const frameFitsAtlas = await sprite.evaluate(async el => {
-    const style = getComputedStyle(el)
-    const [x, y] = style.backgroundPosition.split(' ').map(parseFloat)
-    const [width, height] = style.backgroundSize.split(' ')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await stage.evaluate(async el => {
+    const sprite = el.querySelector<HTMLElement>('.cat-sprite')!
+    const cat = el.querySelector('.cat-track')!
+    const box = (node: Element) => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    const initial = box(cat)
     const image = new Image()
-    image.src = style.backgroundImage.slice(5, -2)
+    image.src = getComputedStyle(sprite).backgroundImage.slice(5, -2)
     await image.decode()
-    const w = parseFloat(width!)
-    const h = !height || height === 'auto' ? w * image.naturalHeight / image.naturalWidth : parseFloat(height)
-    return image.naturalWidth === w * 2 && image.naturalHeight === h * 2 &&
-      -x! + el.clientWidth <= w && -y! + el.clientHeight <= h
+    const observer = new MutationObserver(() => {
+      if (el.dataset.pose !== 'yawn') return
+      const style = getComputedStyle(sprite)
+      const [x, y] = style.backgroundPosition.split(' ').map(parseFloat)
+      const [width, height] = style.backgroundSize.split(' ')
+      const w = parseFloat(width!)
+      const h = !height || height === 'auto' ? w * image.naturalHeight / image.naturalWidth : parseFloat(height)
+      const ball = el.querySelector('.cat-ball')!
+      el.setAttribute('data-test-yawn', JSON.stringify({
+        fits: image.naturalWidth === w * 2 && image.naturalHeight === h * 2 &&
+          -x! + sprite.clientWidth <= w && -y! + sprite.clientHeight <= h,
+        initial, actual: box(cat),
+        yarnVisible: getComputedStyle(ball).visibility === 'visible' && ball.getBoundingClientRect().width > 0,
+      }))
+      observer.disconnect()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
   })
-  expect(frameFitsAtlas).toBe(true)
-  expect(await cat.boundingBox()).toEqual(initialTrack)
-  await expect(stage.locator('.cat-ball')).toBeVisible()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(stage).toHaveAttribute('data-test-yawn', /yarnVisible/, { timeout: 7000 })
+  const result = JSON.parse((await stage.getAttribute('data-test-yawn'))!)
+  expect(result.fits).toBe(true)
+  expect(result.actual).toEqual(result.initial)
+  expect(result.yarnVisible).toBe(true)
 })
 
-test('Home cat pets and feeds with a suspended bowl and bounded meal', async ({ page }, testInfo) => {
+test('Home cat pets in place without shifting the actor', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const scene = page.locator('.home-cat')
+  const cat = scene.locator('.cat-track')
+  const hand = page.getByRole('button', { name: '抚摸', exact: true })
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(page.locator('.home-page-heading time')).toHaveCount(0)
+  await page.getByRole('button', { name: '互动选项' }).click()
+  await hand.evaluate(button => {
+    button.addEventListener('click', () => {
+      queueMicrotask(() => {
+        const scene = document.querySelector('.home-cat')!
+        scene.setAttribute('data-test-pet-first', JSON.stringify({
+          pose: scene.getAttribute('data-pose'),
+          x: scene.querySelector('.cat-track')!.getBoundingClientRect().x,
+        }))
+      })
+    }, { once: true })
+  })
+  await hand.click()
+  await expect(scene).toHaveAttribute('data-test-pet-first', /petting/)
+  const first = JSON.parse((await scene.getAttribute('data-test-pet-first'))!)
+  expect(first.pose).toBe('petting')
+  await hand.click()
+  await expect.poll(async () => (await cat.boundingBox())!.x).toBe(first.x)
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+})
+
+test('Home cat feeds with a suspended bowl and bounded meal', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
   await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const controls = page.getByRole('group', { name: '小黑猫互动' })
   const actions = page.locator('.cat-actions')
-  const hand = actions.getByRole('button', { name: '抚摸' })
   const fish = actions.getByRole('button', { name: '喂食' })
-  const cat = scene.locator('.cat-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(page.locator('.home-page-heading time')).toHaveCount(0)
   await controls.getByRole('button', { name: '互动选项' }).click()
-
-  await hand.click()
-  await expect(scene).toHaveAttribute('data-pose', 'petting')
-  const petX = (await cat.boundingBox())!.x
-  await hand.click()
-  await expect.poll(async () => (await cat.boundingBox())!.x).toBe(petX)
-  await expect(scene).toHaveAttribute('data-pose', 'idle')
 
   await fish.hover()
   await page.mouse.down()
@@ -882,6 +947,38 @@ test('Home cat pets and feeds with a suspended bowl and bounded meal', async ({ 
   await scene.screenshot({ path: testInfo.outputPath('bowl-held.png') })
   // Observe the native fall itself rather than assuming a later ground
   // position proves the motion was animated. Capture in the release turn.
+  await scene.evaluate(el => {
+    const captureMeal = () => {
+      if (el.dataset.pose !== 'eating' || el.hasAttribute('data-test-meal-frames')) return
+      const sprite = el.querySelector<HTMLImageElement>('.cat-feed img')!
+      const width = sprite.parentElement!.clientWidth
+      const animation = sprite.getAnimations()[0]
+      if (!width || !animation) { requestAnimationFrame(captureMeal); return }
+      const duration = Number(animation.effect!.getTiming().duration)
+      const elapsed = animation.currentTime ?? 0
+      const frames = Array.from({ length: 13 }, (_, i) => {
+        const progress = i < 9 ? (i + .5) * .59 / 9 : i < 12 ? .59 + (i - 8.5) * .34 / 3 : .96
+        animation.currentTime = duration * progress
+        return -new DOMMatrixReadOnly(getComputedStyle(sprite).transform).m41 / width
+      })
+      animation.currentTime = elapsed
+      const bowl = el.querySelector('.cat-bowl-track')!.getBoundingClientRect()
+      el.setAttribute('data-test-meal-frames', JSON.stringify({
+        frames, count: sprite.clientWidth / width, x: bowl.x, bottom: bowl.bottom,
+        visibleFood: [...el.querySelectorAll('.cat-bowl-track img')].filter(img => getComputedStyle(img).display !== 'none' && img.getBoundingClientRect().width > 0).length,
+        feedVisible: sprite.getBoundingClientRect().width > 0,
+      }))
+    }
+    const observer = new MutationObserver(() => {
+      captureMeal()
+      if (el.dataset.pose === 'satisfied') el.setAttribute('data-test-satisfied', 'true')
+      if (el.dataset.pose === 'idle' && el.hasAttribute('data-test-satisfied')) {
+        el.setAttribute('data-test-meal-clean', String(getComputedStyle(el.querySelector('.cat-bowl-track')!).visibility === 'hidden'))
+        observer.disconnect()
+      }
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
   await fish.evaluate(button => {
     button.addEventListener('pointerup', () => {
       queueMicrotask(() => {
@@ -893,35 +990,16 @@ test('Home cat pets and feeds with a suspended bowl and bounded meal', async ({ 
   })
   await page.mouse.up()
   await expect(scene).toHaveAttribute('data-test-bowl-fall', /-22px/)
-  await expect.poll(async () => {
-    const box = (await bowl.boundingBox())!
-    return box.y + box.height
-  }).toBeCloseTo(sceneBounds.y + sceneBounds.height, 0)
-  const dish = await bowl.boundingBox()
-  expect(dish!.x).toBeCloseTo(raised.x, 0)
-  await expect(scene).toHaveAttribute('data-pose', 'eating')
-  await expect(scene.locator('.cat-feed')).toBeVisible()
-  await expect(scene.locator('.cat-bowl-track img:visible')).toHaveCount(1)
-  expect(await scene.locator('.cat-bowl-track').boundingBox()).toEqual(dish)
-  const meal = await scene.locator('.cat-feed img').evaluate((sprite: HTMLImageElement) => {
-    const width = sprite.parentElement!.clientWidth
-    const lap = sprite.getAnimations()[0]!
-    const duration = Number(lap.effect!.getTiming().duration)
-    const elapsed = lap.currentTime
-    // Sample each exposure, including the held final pose, without waiting on the wall clock.
-    const frames = Array.from({ length: 13 }, (_, i) => {
-      const progress = i < 9 ? (i + .5) * .59 / 9 : i < 12 ? .59 + (i - 8.5) * .34 / 3 : .96
-      lap.currentTime = duration * progress
-      return -new DOMMatrixReadOnly(getComputedStyle(sprite).transform).m41 / width
-    })
-    lap.currentTime = elapsed
-    return { frames, count: sprite.clientWidth / width }
-  })
+  await expect(scene).toHaveAttribute('data-test-meal-frames', /frames/)
+  const meal = JSON.parse((await scene.getAttribute('data-test-meal-frames'))!)
+  expect(meal.bottom).toBeCloseTo(sceneBounds.y + sceneBounds.height, 0)
+  expect(meal.x).toBeCloseTo(raised.x, 0)
+  expect(meal.feedVisible).toBe(true)
+  expect(meal.visibleFood).toBe(1)
   expect(meal.count).toBe(13)
   for (const [index, frame] of meal.frames.entries()) expect(frame).toBeCloseTo(index)
-  await expect(scene).toHaveAttribute('data-pose', 'satisfied')
-  await expect(scene.locator('.cat-bowl-track')).toBeHidden()
-  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(scene).toHaveAttribute('data-test-satisfied', 'true')
+  await expect(scene).toHaveAttribute('data-test-meal-clean', 'true')
 })
 
 test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }) => {
@@ -1523,13 +1601,15 @@ test.describe('Home cat unavailable motion asset', () => {
 test('Home cat returns a single outward-falling ball when petting interrupts a toss release', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const stage = page.locator('.home-cat')
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   // Observe and interrupt the actual two-axis motion in the same frame.
   await stage.evaluate(el => {
     Math.random = () => .72
     const observer = new MutationObserver(() => {
+      if (el.getAttribute('data-pose') === 'yarn-roll') el.setAttribute('data-test-toss-contact', 'true')
       if (el.getAttribute('data-pose') !== 'crouch' || el.hasAttribute('data-embedded-yarn')) return
       const track = el.querySelector('.cat-ball-track')!
       const lift = el.querySelector('.cat-ball-lift')!
@@ -1562,6 +1642,9 @@ test('Home cat returns a single outward-falling ball when petting interrupts a t
     observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
   })
   await stage.getByRole('button', { name: /^毛线球：/ }).click()
+  // First prove the intended roll contact happened. The subsequent
+  // interruption is sampled during the native release, not a fixed delay.
+  await expect(stage).toHaveAttribute('data-test-toss-contact', 'true')
   await expect(stage).toHaveAttribute('data-test-toss-interrupt', /airborne/)
   const result = JSON.parse((await stage.getAttribute('data-test-toss-interrupt'))!)
   expect(result.airborne).toBe(true)
@@ -1908,7 +1991,8 @@ test('Home cat resumes after a motion failure and releases the moving track on S
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => { Math.random = () => .55 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const track = scene.locator('.cat-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
@@ -1937,10 +2021,19 @@ test('Home cat resumes after a motion failure and releases the moving track on S
   await expect(scene).toHaveCount(0)
   expect(await walk.evaluate(animation => animation?.playState)).toBe('idle')
   await walk.dispose()
+  // Start the remounted scene from its static pose, then observe the
+  // native track in the walking frame rather than after driver round trips.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.getByRole('button', { name: 'Nuvyn 首页', exact: true }).click()
-  await expect(scene).toHaveAttribute('data-pose', 'idle')
-  await expect(scene).toHaveAttribute('data-pose', 'walk', { timeout: 7000 })
-  expect(await track.evaluate(el => el.getAnimations().length)).toBe(1)
+  await expect(scene).toHaveAttribute('data-pose', 'static')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const remounted = await page.waitForFunction(() => {
+    const track = document.querySelector('.home-cat[data-pose="walk"] .cat-track')
+    const count = track?.getAnimations().length
+    return count ? { count } : false
+  }, undefined, { timeout: 7000, polling: 'raf' })
+  expect(await remounted.jsonValue()).toEqual({ count: 1 })
+  await remounted.dispose()
   expect(errors).toEqual([])
 })
 
