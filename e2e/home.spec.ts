@@ -243,7 +243,7 @@ test('Home cat skips unused animation downloads in reduced motion', async ({ pag
   const stage = page.locator('.home-cat')
   await expect(stage).toHaveAttribute('data-pose', 'static')
   await expect(stage).toHaveClass(/feed-ready/)
-  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img, .cat-reaction img')
+  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img')
   await expect(strips).toHaveCount(0)
   expect(requests).toEqual([])
   expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
@@ -279,19 +279,20 @@ test('Home cat loads motion strips once when the browser preference enables anim
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   await page.getByRole('article', { name: 'HOME' }).waitFor()
   const stage = page.locator('.home-cat')
-  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img, .cat-reaction img')
+  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img')
   await expect(stage).toHaveAttribute('data-pose', 'static')
   await expect(strips).toHaveCount(0)
   expect(requests).toEqual([])
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await expect(strips).toHaveCount(6)
+  await expect(strips).toHaveCount(5)
   const ready = await strips.evaluateAll(async images => {
     await Promise.all(images.map(image => (image as HTMLImageElement).decode()))
     return images.every(image => (image as HTMLImageElement).naturalWidth > 0)
   })
   expect(ready).toBe(true)
-  expect(requests).toHaveLength(6)
-  expect(new Set(requests).size).toBe(6)
+  expect(requests).toHaveLength(5)
+  expect(new Set(requests).size).toBe(5)
+  expect(requests.some(url => url.includes('reaction-smooth'))).toBe(false)
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   await expect(stage.locator('.cat-rest img')).toBeVisible()
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -301,7 +302,7 @@ test('Home cat loads motion strips once when the browser preference enables anim
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   await expect(stage.locator('.cat-rest img')).toBeVisible()
-  expect(requests).toHaveLength(6)
+  expect(requests).toHaveLength(5)
 })
 
 test.describe('Home cat delayed artwork', () => {
@@ -1151,112 +1152,173 @@ test('Home cat reduced-motion play stays in place and releases controls on navig
   expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
 
-test('Home cat plays a bounded elastic reaction without changing the original idle size', async ({ page }) => {
+test('Home cat responds to petting with a grounded slow blink and gentle lean', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const stage = page.locator('.home-cat')
   const cat = page.getByRole('button', { name: '抚摸小猫', exact: true })
   const track = stage.locator('.cat-track')
-  await expect(stage.locator('.cat-drawing')).toHaveClass(/reaction-ready/)
+  const ground = stage.locator('.cat-ground')
   await expect(stage).toHaveAttribute('data-pose', 'idle')
-  const originalTrack = await track.boundingBox()
-  const originalGround = await stage.locator('.cat-ground').boundingBox()
+  await expect(stage.locator('.cat-drawing')).toHaveClass(/rest-ready/)
+  const originalTrack = (await track.boundingBox())!
+  const originalGround = (await ground.boundingBox())!
   await cat.click()
-  const playback = await (await page.waitForFunction(() => {
-    const image = document.querySelector<HTMLImageElement>('.home-cat[data-pose="petting"] .cat-reaction img')
-    if (!image?.clientWidth || !image.complete) return false
-    const animation = image.getAnimations()[0]
-    if (!animation?.effect) return false
+  const handle = await page.waitForFunction(() => {
+    const stage = document.querySelector('.home-cat[data-pose="petting"]')
+    const art = stage?.querySelector<HTMLElement>('.cat-rest')
+    const image = art?.querySelector<HTMLImageElement>('img')
+    if (!art?.offsetWidth || !image?.naturalWidth) return false
+    const [lean] = art.getAnimations()
+    const [blink] = image.getAnimations()
+    if (!lean?.effect || !blink?.effect) return false
+    const elapsed = [lean.currentTime, blink.currentTime]
+    const timing = blink.effect.getTiming()
+    const duration = Number(timing.duration)
+    const track = stage!.querySelector('.cat-track')!.getBoundingClientRect()
+    const ground = stage!.querySelector('.cat-ground')!.getBoundingClientRect()
+    const samples = [0, .16, .30, .4, .55, .72, .88, 1].map(progress => {
+      lean.currentTime = duration * progress
+      blink.currentTime = duration * progress
+      const rest = art.getBoundingClientRect()
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(art).transform)
+      return {
+        frame: -new DOMMatrixReadOnly(getComputedStyle(image).transform).m41 / 96,
+        bottom: rest.bottom, scaleY: matrix.m22,
+      }
+    })
+    lean.currentTime = elapsed[0]
+    blink.currentTime = elapsed[1]
     return {
       width: image.naturalWidth, height: image.naturalHeight,
-      duration: Number(animation.effect.getTiming().duration),
-      iterations: animation.effect.getTiming().iterations,
-      slotWidth: image.clientWidth / 15, slotHeight: image.clientHeight,
-      timing: getComputedStyle(image).animationTimingFunction,
-      originalHidden: getComputedStyle(document.querySelector('.cat-sprite')!).display === 'none',
-      groundBottom: document.querySelector('.cat-ground')!.getBoundingClientRect().bottom,
-      surprise: getComputedStyle(document.querySelector('.cat-surprise')!).display !== 'none',
+      duration, iterations: timing.iterations, samples, trackBottom: track.bottom,
+      ground: { x: ground.x, y: ground.y, width: ground.width, height: ground.height },
+      originalHidden: getComputedStyle(stage!.querySelector('.cat-sprite')!).display === 'none',
+      effects: stage!.querySelectorAll('.cat-reaction, .cat-effect, .cat-surprise').length,
     }
-  }, undefined, { polling: 'raf' })).jsonValue()
-  expect(playback).toMatchObject({
-    width: 2880, height: 96, duration: 630, iterations: 1,
-    slotWidth: 96, slotHeight: 48, originalHidden: true, surprise: true,
-  })
-  expect(playback && playback.timing).toContain('steps(14')
-  expect(playback && playback.groundBottom).toBeCloseTo(originalGround!.y + originalGround!.height)
+  }, undefined, { polling: 'raf' })
+  const playback = await handle.jsonValue()
+  await handle.dispose()
+  if (!playback) throw new Error('The grounded petting motion was not observed')
+  expect(playback).toMatchObject({ width: 9216, height: 384, duration: 1100, iterations: 1, originalHidden: true, effects: 0 })
+  expect(playback.ground).toEqual(originalGround)
+  expect(playback.samples.map(sample => sample.frame)).toEqual([26, 27, 29, 30, 30, 30, 31, 33])
+  for (const sample of playback.samples) {
+    expect(sample.bottom).toBeCloseTo(playback.trackBottom, 1)
+    expect(sample.scaleY).toBeGreaterThanOrEqual(.97)
+    expect(sample.scaleY).toBeLessThanOrEqual(1)
+  }
+  expect(playback.samples[4]!.scaleY).toBeLessThan(.99)
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   expect(await track.boundingBox()).toEqual(originalTrack)
-  expect(await stage.locator('.cat-ground').boundingBox()).toEqual(originalGround)
+  expect(await ground.boundingBox()).toEqual(originalGround)
 
+  // Check every actual exposed drawing, including both ends and the closed
+  // eye hold. Alpha-ground/area verifies planted proportions and the
+  // bright eye pixels distinguish a genuine blink from a static idle.
   const frames = await stage.evaluate(async el => {
-    const atlas = new Image()
-    atlas.src = getComputedStyle(el.querySelector('.cat-sprite')!).backgroundImage.slice(5, -2)
-    const strip = el.querySelector<HTMLImageElement>('.cat-reaction img')!
-    await Promise.all([atlas.decode(), strip.decode()])
+    const image = el.querySelector<HTMLImageElement>('.cat-rest img')!
+    await image.decode()
     const canvas = document.createElement('canvas')
     canvas.width = 192
     canvas.height = 96
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-    function pixels(img: HTMLImageElement, x: number) {
+    return Array.from({ length: 8 }, (_, index) => {
       ctx.clearRect(0, 0, 192, 96)
-      ctx.drawImage(img, -x, 0)
-      return ctx.getImageData(0, 0, 192, 96).data
-    }
-    const idle = pixels(atlas, 0)
-    const poses = Array.from({ length: 15 }, (_, i) => {
-      const data = pixels(strip, i * 192)
-      let left = 192, right = 0, top = 96, bottom = 0, area = 0
-      let eyeLeft = 192, eyeRight = 0, eyeTop = 96, eyeBottom = 0, eyeX = 0, eyeCount = 0
-      for (let j = 3; j < data.length; j += 4) {
-        if (data[j]! < 128) continue
-        const x = ((j - 3) / 4) % 192, y = Math.floor((j - 3) / (192 * 4))
-        left = Math.min(left, x); right = Math.max(right, x)
-        top = Math.min(top, y); bottom = Math.max(bottom, y); area++
-        if ((data[j - 3]! + data[j - 2]! + data[j - 1]!) / 3 > 150) {
-          eyeLeft = Math.min(eyeLeft, x); eyeRight = Math.max(eyeRight, x)
-          eyeTop = Math.min(eyeTop, y); eyeBottom = Math.max(eyeBottom, y)
-          eyeX += x; eyeCount++
-        }
+      ctx.drawImage(image, -(26 + index) * 192, 0)
+      const data = ctx.getImageData(0, 0, 192, 96).data
+      let bottom = 0, area = 0, bright = 0, left = 192, right = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! < 128) continue
+        area++
+        const x = i / 4 % 192
+        bottom = Math.max(bottom, Math.floor(i / 4 / 192))
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+        if ((data[i]! + data[i + 1]! + data[i + 2]!) / 3 > 145) bright++
       }
-      return { exactIdle: data.every((v, j) => v === idle[j]), left, right, top, bottom, area,
-        eyeWidth: eyeRight - eyeLeft + 1, eyeHeight: eyeBottom - eyeTop + 1, eyeCenter: eyeX / eyeCount }
+      return { area, bottom, bright, left, right }
     })
-    return poses
   })
-  expect(frames[0]!.exactIdle).toBe(true)
-  expect(frames[14]!.exactIdle).toBe(true)
-  const idle = frames[0]!
   for (const frame of frames) {
+    expect(frame.bottom).toBe(frames[0]!.bottom)
+    expect(frame.area / frames[0]!.area).toBeGreaterThan(.95)
+    expect(frame.area / frames[0]!.area).toBeLessThan(1.05)
     expect(frame.left).toBeGreaterThan(0)
     expect(frame.right).toBeLessThan(191)
-    expect(frame.top).toBeGreaterThan(0)
-    expect(frame.area).toBeGreaterThan(2400)
-    expect(frame.area / idle.area).toBeLessThan(1.15)
-    // The larger hop must not swap the kitten's face or enlarge the head.
-    expect(frame.eyeWidth / idle.eyeWidth).toBeGreaterThanOrEqual(.9)
-    expect(frame.eyeWidth / idle.eyeWidth).toBeLessThanOrEqual(1.1)
-    expect(frame.eyeHeight / idle.eyeHeight).toBeGreaterThanOrEqual(.85)
-    expect(frame.eyeHeight / idle.eyeHeight).toBeLessThanOrEqual(1.15)
-    expect(Math.abs(frame.eyeCenter - idle.eyeCenter)).toBeLessThanOrEqual(2)
   }
-  // The authored key poses remain every second frame, with intermediate
-  // poses filling their existing intervals; original contact/peak tests stay exact.
-  for (const index of [2, 12]) expect(Math.abs(frames[index]!.bottom - idle.bottom)).toBeLessThanOrEqual(1)
-  expect(frames[4]!.bottom).toBeLessThan(idle.bottom)
-  expect(frames[6]!.bottom).toBeLessThan(frames[4]!.bottom)
-  expect(frames[8]!.bottom).toBeLessThan(frames[6]!.bottom)
-  expect(frames[10]!.bottom).toBeGreaterThan(frames[8]!.bottom)
-  expect(frames[10]!.bottom).toBeLessThan(idle.bottom)
-  expect(idle.bottom - frames[8]!.bottom).toBe(26) // 13 CSS px
+  expect(frames[4]!.bright).toBeLessThan(frames[0]!.bright / 3)
+  expect(frames[7]!.bright).toBe(frames[0]!.bright)
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await stage.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.dataset.pose !== 'petting') return
+      el.setAttribute('data-test-static-pet', JSON.stringify({
+        atlas: getComputedStyle(el.querySelector('.cat-sprite')!).display !== 'none',
+        animations: el.getAnimations({ subtree: true }).length,
+      }))
+      observer.disconnect()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
   await cat.click()
-  await expect(stage).toHaveAttribute('data-pose', 'petting')
-  await expect(stage.locator('.cat-reaction')).toBeHidden()
+  await expect(stage).toHaveAttribute('data-test-static-pet', /atlas/)
+  expect(JSON.parse((await stage.getAttribute('data-test-static-pet'))!)).toEqual({ atlas: true, animations: 0 })
   await expect(stage.locator('.cat-effect:visible')).toHaveCount(0)
-  await expect(stage.locator('.cat-ground')).toBeVisible()
-  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(ground).toBeVisible()
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+})
+
+test.describe('Home cat missing resting artwork', () => {
+  test.use({ serviceWorkers: 'block' })
+
+  test('Home cat pets using the grounded atlas nuzzle when resting art fails', async ({ page }) => {
+    let failures = 0
+    await page.route(/\/rest(?:-[^/]+)?\.webp(?:\?.*)?$/, route => {
+      if (new URL(route.request().url()).searchParams.has('import')) return route.continue()
+      failures++
+      return route.abort()
+    })
+    await page.addInitScript(() => { Math.random = () => .1 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const stage = page.locator('.home-cat')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await expect.poll(() => failures).toBe(1)
+    await expect(stage.locator('.cat-drawing')).not.toHaveClass(/rest-ready/)
+    const track = stage.locator('.cat-track')
+    const before = await track.boundingBox()
+    await stage.evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.dataset.pose !== 'petting') return
+        const sprite = el.querySelector('.cat-sprite')!
+        const detail = el.querySelector('.cat-detail')!
+        const track = el.querySelector('.cat-track')!
+        const bounds = track.getBoundingClientRect()
+        el.setAttribute('data-test-fallback-pet', JSON.stringify({
+          atlas: getComputedStyle(sprite).display !== 'none',
+          head: getComputedStyle(detail).display !== 'none',
+          rest: getComputedStyle(el.querySelector('.cat-rest')!).display,
+          lift: getComputedStyle(el.querySelector('.cat-lift')!).transform,
+          trackAnimations: track.getAnimations().length,
+          bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+        }))
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    })
+    await stage.getByRole('button', { name: '抚摸小猫', exact: true }).click()
+    await expect(stage).toHaveAttribute('data-test-fallback-pet', /atlas/)
+    expect(JSON.parse((await stage.getAttribute('data-test-fallback-pet'))!)).toEqual({
+      atlas: true, head: true, rest: 'none', lift: 'none', trackAnimations: 0, bounds: before,
+    })
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    expect(failures).toBe(1)
+  })
 })
 
 test('Home cat and yarn respond directly and long-press dragging stays inside the lane', async ({ page }) => {
@@ -1703,6 +1765,20 @@ test('Home cat returns a single outward-falling ball when petting interrupts a t
       // A rotated square's bounding-box edge moves even at a fixed center.
       const before = center(lift)
       const floor = center(track)
+      // Capture the first settled idle before a later autonomous play
+      // session can legitimately embed the ball again.
+      const settled = new MutationObserver(() => {
+        if (el.dataset.pose !== 'idle') return
+        const ball = el.querySelector('.cat-ball')!
+        const rect = ball.getBoundingClientRect()
+        el.setAttribute('data-test-toss-settled', JSON.stringify({
+          embedded: el.hasAttribute('data-embedded-yarn'),
+          visible: getComputedStyle(ball).visibility === 'visible' && rect.width > 0 && rect.height > 0,
+          animations: track.getAnimations({ subtree: true }).length,
+        }))
+        settled.disconnect()
+      })
+      settled.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
       el.querySelector<HTMLButtonElement>('.cat-hit')!.click()
       const after = center(lift)
       el.setAttribute('data-test-toss-interrupt', JSON.stringify({
@@ -1724,10 +1800,10 @@ test('Home cat returns a single outward-falling ball when petting interrupts a t
   expect(result.dy).toBeLessThan(1)
   expect(result.oldHorizontal).toBe('idle')
   expect(result.oldVertical).toBe('idle')
-  await expect(stage).toHaveAttribute('data-pose', 'idle')
-  await expect(stage).not.toHaveAttribute('data-embedded-yarn')
-  await expect(stage.locator('.cat-ball')).toBeVisible()
-  expect(await stage.locator('.cat-ball-track').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(stage).toHaveAttribute('data-test-toss-settled', /animations/)
+  expect(JSON.parse((await stage.getAttribute('data-test-toss-settled'))!)).toEqual({
+    embedded: false, visible: true, animations: 0,
+  })
 })
 
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {

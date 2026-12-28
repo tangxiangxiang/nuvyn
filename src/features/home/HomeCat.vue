@@ -10,8 +10,6 @@ import runUrl from './cat-assets/run-smooth.webp'
 import sprintUrl from './cat-assets/sprint-smooth.webp'
 import feedUrl from './cat-assets/feed.png'
 import turnUrl from './cat-assets/turn.webp'
-import reactionUrl from './cat-assets/reaction-smooth.webp'
-import reactionSurpriseUrl from './cat-assets/reaction-surprise.svg'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
@@ -29,7 +27,6 @@ const runReady = ref(false)
 const sprintReady = ref(false)
 const feedReady = ref(false)
 const turnReady = ref(false)
-const reactionReady = ref(false)
 // A strip decoded during a finite gesture must not begin at frame zero
 // halfway through its native motion. Keep the atlas for that gesture and
 // activate the newly decoded art at the next independent pose boundary.
@@ -38,7 +35,7 @@ const finiteArt = {
   run: { ready: runReady, poses: ['run'] },
   sprint: { ready: sprintReady, poses: ['sprint'] },
   turn: { ready: turnReady, poses: ['turn', 'watch', 'watch-return'] },
-  reaction: { ready: reactionReady, poses: ['petting'] },
+  rest: { ready: restReady, poses: ['petting'] },
   feed: { ready: feedReady, poses: ['eating', 'satisfied'] },
 } as const
 const pendingArt = new Set<keyof typeof finiteArt>()
@@ -506,17 +503,17 @@ onBeforeUnmount(() => {
 <template>
   <div class="cat-header" @pointermove="watchPointer" @pointerleave="leaveAttention">
     <div ref="stage" class="home-cat" :class="{ 'feed-ready': feedReady }"
-      :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms', '--cat-reaction': petReactionDuration + 'ms' }"
+      :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms', '--cat-pet': petReactionDuration + 'ms' }"
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
-        <div class="cat-ground" :class="{ 'is-reaction-ready': reactionReady }" aria-hidden="true" />
+        <div class="cat-ground" aria-hidden="true" />
         <div ref="catArt" class="cat-lift">
-          <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
+          <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady }" aria-hidden="true">
             <div class="cat-sprite"><i class="cat-eyes" /></div>
             <div class="cat-detail" />
             <template v-if="motionAssets">
               <div class="cat-rest">
-                <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
+                <img :src="restUrl" alt="" draggable="false" @load="onArtLoaded('rest')" />
               </div>
               <div class="cat-walk">
                 <img :src="walkUrl" alt="" draggable="false" @load="onArtLoaded('walk')" />
@@ -532,14 +529,10 @@ onBeforeUnmount(() => {
               <div class="cat-turn-frames">
                 <img :src="turnUrl" alt="" draggable="false" @load="onArtLoaded('turn')" />
               </div>
-              <div class="cat-reaction">
-                <img :src="reactionUrl" alt="" draggable="false" @load="onArtLoaded('reaction')" />
-              </div>
             </template>
             <div class="cat-feed">
               <img :src="feedUrl" alt="" draggable="false" @load="onArtLoaded('feed')" />
             </div>
-            <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
           </div>
           <button type="button" class="cat-hit" :class="{ 'is-dragging': catDragging }" :aria-label="t('home.cat_pet_direct')"
             :aria-description="t('home.cat_drag_hint')" :title="t('home.cat_drag_hint')"
@@ -644,27 +637,6 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 :global([data-theme='dark'] .cat-ground) { background: #080808; opacity: .55; }
-.cat-effect { display: none; position: absolute; pointer-events: none; }
-.cat-surprise { right: 14px; top: 4px; width: 13px; height: auto; }
-@media (prefers-reduced-motion: no-preference) {
-  .home-cat[data-pose='petting'] .reaction-ready .cat-surprise {
-    display: block;
-    animation: cat-surprise .18s ease-out both;
-  }
-  .home-cat[data-pose='petting'] .cat-ground.is-reaction-ready {
-    animation: cat-ground-reaction var(--cat-reaction) ease-in-out both;
-  }
-}
-@keyframes cat-surprise {
-  from { opacity: 0; transform: scale(.7); }
-  22%, 68% { opacity: 1; transform: none; }
-  to { opacity: 0; transform: scale(1.05); }
-}
-@keyframes cat-ground-reaction {
-  0%, 40%, 78%, 100% { transform: none; }
-  48%, 64% { transform: scaleX(.65); }
-}
-
 /* Begging artwork faces left in the atlas. Mirror it only when the
    suspended bowl is on the right; the logical facing still guides travel. */
 .home-cat[data-pose='begging'][data-facing='right'] .cat-drawing { transform: scaleX(-1); }
@@ -862,7 +834,7 @@ onBeforeUnmount(() => {
   transform-origin: 49px 34px;
   animation: cat-nod .38s ease-in-out 3;
 }
-.home-cat[data-pose='petting'] .cat-detail { animation: cat-nuzzle .75s ease-in-out 2; }
+.home-cat[data-pose='petting'] .cat-detail { animation: cat-nuzzle var(--cat-pet) ease-in-out both; }
 .home-cat[data-pose='petting'] .cat-sprite {
   clip-path: polygon(45px 0, 49px 0, 49px 39px, 100% 39px, 100% 100%, 0 100%, 0 16px, 45px 16px);
 }
@@ -870,22 +842,35 @@ onBeforeUnmount(() => {
   content: '';
   clip-path: polygon(0 0, 45px 0, 45px 18px, 0 18px);
   transform-origin: 36px 17px;
-  animation: cat-tail 1.55s ease-in-out;
+  animation: cat-tail var(--cat-pet) ease-in-out;
 }
 
-/* The four-foot hop starts and ends on the original idle art. The original nuzzle is
-   retained until the strip loads and in reduced-motion mode. */
-.cat-reaction { display: none; position: absolute; inset: 0; overflow: hidden; }
-.cat-reaction img { display: block; width: auto; max-width: none; height: 48px; }
+/* A pet is an affectionate slow blink and gentle lean, not a jump.
+   The idle row already contains matching grounded, half-closed-eye poses.
+   Hold the closed exposure and reopen gradually without changing the
+   actor or shadow position. No extra strip or reaction decoration. */
 @media (prefers-reduced-motion: no-preference) {
-  .home-cat[data-pose='petting'] .reaction-ready :is(.cat-sprite, .cat-detail),
-  .home-cat[data-pose='petting'] .reaction-ready::after { display: none; }
-  .home-cat[data-pose='petting'] .reaction-ready .cat-reaction { display: block; }
-  .home-cat[data-pose='petting'] .reaction-ready .cat-reaction img {
-    animation: cat-reaction-strip var(--cat-reaction) steps(14) both;
+  .home-cat[data-pose='petting'] .rest-ready :is(.cat-sprite, .cat-detail),
+  .home-cat[data-pose='petting'] .rest-ready::after { display: none; }
+  .home-cat[data-pose='petting'] .rest-ready .cat-rest {
+    display: block;
+    transform-origin: center bottom;
+    animation: cat-pet-lean var(--cat-pet) ease-in-out both;
+  }
+  .home-cat[data-pose='petting'] .rest-ready .cat-rest img {
+    animation: cat-pet-blink var(--cat-pet) both;
   }
 }
-@keyframes cat-reaction-strip { from { transform: translateX(0); } to { transform: translateX(calc(96px - 100%)); } }
+@keyframes cat-pet-blink {
+  0% { transform: translateX(-2496px); animation-timing-function: steps(4); }
+  35% { transform: translateX(-2880px); animation-timing-function: step-end; }
+  65% { transform: translateX(-2880px); animation-timing-function: steps(3); }
+  100% { transform: translateX(-3168px); }
+}
+@keyframes cat-pet-lean {
+  0%, 100% { transform: none; }
+  38%, 65% { transform: skewX(-2deg) scaleY(.972); }
+}
 
 .home-cat[data-pose='pounce'] .cat-sprite { animation: cat-pounce .44s ease-out; }
 @keyframes cat-step { 0%, 100% { background-position: var(--cat-frame); } 50% { background-position: var(--cat-step); } }

@@ -84,7 +84,14 @@ The independent ball is 13px across including padding
 to match the 10–12px visible yarn in the baked poses. The sleeping pose includes
 yarn in the original art and is used only when the ball is nearby.
 
-Click the cat or use Pet to play a short retro reaction:
+Click the cat or use Pet for one grounded affectionate response. The
+existing resting atlas uses frames 26–33 of its standing row for a slow
+blink, holds frame 30 briefly, and adds a slight lean about the planted
+paws. No vertical take-off, shadow change, surprise symbol, or extra
+asset request. The original closed-eye nuzzle remains the static/reduced
+motion fallback.
+
+Historical jump artwork (retained for source history, no longer used by Pet):
 crouched anticipation, hind-paw push-off, horizontal four-foot hop, forepaw
 descent and soft landing. The six intermediate poses were redrawn from the
 approved idle and run art, retaining the original neutral face, black coat,
@@ -102,13 +109,10 @@ starts and ends on exact idle atlas pixels and stays inside the 96×48 slot.
 keeping the 630ms duration, original silhouette anchors and exact idle endpoints.
 Rebuild all three smooth strips using
 `python scripts/home-cat-motion-sprites.py --smooth [ASSET_DIR]`.
-Until it loads, or under reduced motion, use the original nuzzle.
-Running and sprinting are deliberately shown without dust or speed lines,
-and catching yarn no longer displays stars. `reaction-surprise.svg` appears
-only during the initial perk of the petting reaction.
-A subtle CSS contact shadow stays at the shared ground line (narrowing during
-the airborne reaction); none of these layers change the actor's bounds,
-movement, or collision anchors. Reduced motion retains only the static shadow.
+Both jump strips and the historical surprise SVG are retained without
+being mounted or downloaded by Home. Running and sprinting remain free
+of dust and speed lines, and catching yarn displays no stars. The contact
+shadow stays at its shared ground line.
 
 Click the independent yarn ball to start yarn play. Holding the ball for 350 ms enables two-dimensional dragging
 inside the lane: it can be moved horizontally within the reachable paw range or
@@ -211,10 +215,12 @@ in-flight positions; no changes to the sprite atlas are needed.
 
 Motion-only strips are mounted once when a visible kitten first has normal
 motion enabled. Reduced-motion startup uses only the original atlas and
-meal art; it does not download the resting, gait, turn, or reaction strips.
+meal art; it does not download the resting, gait, or turn strips.
 Switching the system preference on starts the existing load/fallback path;
 switching back to reduced motion pauses playback without mounting duplicate
-images or downloading the same strips again.
+images or downloading the same strips again. A decoded finite-action
+strip becomes ready only when the current gesture exits its pose group,
+so a late request cannot restart a gait or meal halfway through travel.
 
 Feeding now releases its actual pointer capture immediately on cancellation,
 including window blur and document visibility changes while the food button

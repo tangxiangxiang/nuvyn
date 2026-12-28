@@ -5,7 +5,7 @@ import {
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
 
 export const mealDuration = 2400
-export const petReactionDuration = 630
+export const petReactionDuration = 1100
 const chaseCatchDuration = 120
 
 /** Leave the ball where it is. If a pose cannot reach it, don't pull it
