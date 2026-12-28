@@ -89,7 +89,7 @@ let attentionRelease: AbortController | undefined
 let attentionTarget: CatAttention | undefined
 let pointerNear: { x: number; y: number } | undefined
 let attentionCooldown = 0
-let feedHold: { pointerId: number; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
+let feedHold: { pointerId: number; element: HTMLElement; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
 let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
 
@@ -97,6 +97,10 @@ function releaseFeed() {
   const hold = feedHold
   feedHold = undefined
   feedDragging.value = false
+  // Cancellation can happen before pointerup while the popover is still
+  // mounted (blur, hidden page, resize). Retire its capture just like the
+  // cat and ball gestures; a later lostpointercapture is no longer ours.
+  if (hold?.element.hasPointerCapture(hold.pointerId)) hold.element.releasePointerCapture(hold.pointerId)
   hold?.controller.abort()
 }
 
@@ -109,11 +113,12 @@ function cancelFeed() {
 }
 
 function pressFeed(event: PointerEvent) {
-  if (!event.isPrimary || event.button !== 0 || !active() || !scene || feedHold) return
+  if (!event.isPrimary || event.button !== 0 || !active() || !scene || feedHold || !(event.currentTarget instanceof HTMLElement)) return
+  const element = event.currentTarget
   const drop = suspend()
-  feedHold = { pointerId: event.pointerId, controller: new AbortController(), x: event.clientX, y: event.clientY, dragged: false }
+  feedHold = { pointerId: event.pointerId, element, controller: new AbortController(), x: event.clientX, y: event.clientY, dragged: false }
   start(scene, 'feed', drop)
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.setPointerCapture(event.pointerId)
+  element.setPointerCapture(event.pointerId)
 }
 
 function moveFeed(event: PointerEvent) {
