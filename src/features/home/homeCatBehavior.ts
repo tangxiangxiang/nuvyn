@@ -2,10 +2,10 @@ import frames from './cat-assets/frames.json'
 
 const dailyPoses = ['yawn', 'groom', 'belly-up'] as const
 type DailyPose = typeof dailyPoses[number]
-export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
+export type CatAction = 'idle' | 'sit' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
 export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
-export type CatPose = Exclude<CatAction, 'play'> | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
+export type CatPose = Exclude<CatAction, 'play'> | 'nap' | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
 export type YarnPose = 'sleep' | `yarn-${YarnAction}`
 
@@ -40,8 +40,8 @@ export function clampCatPosition(position: number, limit: number): number {
 }
 
 const dailyWeights = dailyPoses.map(pose => [pose, 1] as const)
-const stationaryWeights = [['idle', 82], ['stretch', 9], ...dailyWeights] as const
-const roamingWeights = [['idle', 30], ['walk', 26], ['sleep', 14], ...dailyWeights, ['play', 10],
+const stationaryWeights = [['idle', 70], ['sit', 12], ['stretch', 9], ...dailyWeights] as const
+const roamingWeights = [['idle', 26], ['sit', 8], ['walk', 22], ['sleep', 14], ...dailyWeights, ['play', 10],
   ['run', 4], ['crouch', 4], ['stretch', 3]] as const
 
 export function chooseCatAction(limit: number, random = Math.random): CatAction {

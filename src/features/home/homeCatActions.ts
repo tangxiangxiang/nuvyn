@@ -94,17 +94,19 @@ export async function live(scene: CatMotion, signal: AbortSignal) {
       await playYarn(scene, chooseYarnAction(), signal)
     } else if (next === 'sleep') {
       const sleeping = await approachYarn(scene, next, signal)
-      if (sleeping) {
-        await pause(randomBetween(20_000, 70_000), signal)
-        signal.throwIfAborted()
-        scene.revealYarn()
-      }
+      // Rest where the cat is when the yarn is too far away. A nap doesn't
+      // need to move the independent ball or consume a travel action.
+      if (!sleeping) scene.pose('nap')
+      await pause(randomBetween(20_000, 70_000), signal)
+      signal.throwIfAborted()
+      if (sleeping) scene.revealYarn()
       signal.throwIfAborted()
       scene.pose('stretch')
       await pause(sleeping ? 1350 : 2300, signal)
     } else {
       scene.pose(next)
       const duration = next === 'idle' ? randomBetween(3500, 12_000)
+        : next === 'sit' ? randomBetween(8000, 20_000)
         : next === 'belly-up' ? randomBetween(9000, 18_000)
         : next === 'yawn' ? randomBetween(900, 1450)
         : randomBetween(1600, 5500)
@@ -125,16 +127,9 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
   }
 
   if (action === 'feed') {
-    // Look toward the user while the feed control is held.
-    scene.pose('begging')
-    await pause(stationary ? 200 : 440, signal)
-    if (feedHold && !feedHold.aborted && !signal.aborted) {
-      const end = AbortSignal.any([signal, feedHold])
-      await new Promise<void>(resolve => end.addEventListener('abort', () => resolve(), { once: true }))
-    }
+    // Choose the serving position once on press, then face the suspended
+    // bowl. At the lane edge, serve on the side with room to approach.
     signal.throwIfAborted()
-    // Keep the bowl ahead of the cat's current facing direction. Turn only
-    // when the edge leaves too little room for the approach.
     const forward = scene.direction === 1 ? scene.limit - scene.x : scene.x
     const backward = scene.direction === 1 ? scene.x : scene.limit - scene.x
     const direction = !stationary && forward < 20 && backward > forward
@@ -144,13 +139,23 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
     const scale = Math.min(1, scene.width / 96)
     const bowlWidth = Math.min(22, scene.width * .25)
     const mouth = direction === 1 ? 67 : 96 - 67
-    // Begging always faces the controls on the right, even after a leftward walk.
-    if (!stationary) {
-      scene.orient(1)
-      await scene.face(direction, signal)
+    scene.orient(direction)
+    scene.pose('begging')
+    scene.showBowl(target + mouth * scale - bowlWidth / 2, Math.random() < .5 ? 'kibble' : 'fish')
+
+    // A pointer release starts the fall immediately; keyboard activation
+    // briefly displays the same raised bowl without requiring a hold.
+    if (feedHold) {
+      if (!feedHold.aborted && !signal.aborted) {
+        const end = AbortSignal.any([signal, feedHold])
+        await new Promise<void>(resolve => end.addEventListener('abort', () => resolve(), { once: true }))
+      }
+    } else {
+      await pause(stationary ? 200 : 440, signal)
     }
     signal.throwIfAborted()
-    scene.showBowl(target + mouth * scale - bowlWidth / 2, Math.random() < .5 ? 'kibble' : 'fish')
+    await scene.landBowl(stationary, signal)
+    signal.throwIfAborted()
     if (!stationary) await scene.travel(target, false, signal)
     signal.throwIfAborted()
     scene.pose('eating')

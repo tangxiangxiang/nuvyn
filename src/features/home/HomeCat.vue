@@ -4,6 +4,7 @@ import { onKeyStroke } from '@vueuse/core'
 import { NButton, NIcon, NPopover } from 'naive-ui'
 import { BallFootball, Fish, HandMove, Paw } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
+import restUrl from './cat-assets/rest.webp'
 import walkUrl from './cat-assets/walk-smooth.webp'
 import runUrl from './cat-assets/run-smooth.webp'
 import sprintUrl from './cat-assets/sprint-smooth.webp'
@@ -20,6 +21,7 @@ import type { CatInteraction } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
+const restReady = ref(false)
 const walkReady = ref(false)
 const runReady = ref(false)
 const sprintReady = ref(false)
@@ -294,9 +296,12 @@ onBeforeUnmount(() => {
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
         <div class="cat-ground" :class="{ 'is-reaction-ready': reactionReady }" aria-hidden="true" />
-        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
+        <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
+          <div class="cat-rest">
+            <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
+          </div>
           <div class="cat-walk">
             <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
           </div>
@@ -427,9 +432,10 @@ onBeforeUnmount(() => {
   48%, 64% { transform: scaleX(.65); }
 }
 
-/* The begging artwork looks left in the atlas. Keep it looking right,
-   independently of the direction used for travel. */
-.home-cat[data-pose='begging'] .cat-drawing { transform: scaleX(-1); }
+/* Begging artwork faces left in the atlas. Mirror it only when the
+   suspended bowl is on the right; the logical facing still guides travel. */
+.home-cat[data-pose='begging'][data-facing='right'] .cat-drawing { transform: scaleX(-1); }
+.home-cat[data-pose='begging'][data-facing='left'] .cat-drawing { transform: none; }
 .cat-sprite, .cat-detail, .home-cat[data-pose='petting'] .cat-drawing::after {
   position: absolute;
   inset: 0;
@@ -520,7 +526,23 @@ onBeforeUnmount(() => {
   93%, 100% { transform: translateX(calc(96px - 100%)); }
 }
 
-/* The idle tail and the torso share a small overlap inside the black coat. */
+/* The resting atlas contains four full-body, grounded loops instead of
+   disjoint clips across the tail and head. Only the active row animates. */
+.cat-rest { display: none; position: absolute; inset: 0; overflow: hidden; }
+.cat-rest img { position: absolute; left: 0; top: 0; display: block; width: auto; max-width: none; height: 192px; }
+.home-cat[data-pose='sit'] .cat-rest img { top: -48px; --cat-rest-period: 4.2s; }
+.home-cat[data-pose='nap'] .cat-rest img { top: -96px; --cat-rest-period: 4.8s; }
+.home-cat[data-pose='sleep'] .cat-rest img { top: -144px; --cat-rest-period: 4.8s; }
+@media (prefers-reduced-motion: no-preference) {
+  .home-cat:is([data-pose='idle'], [data-pose='sit'], [data-pose='nap'], [data-pose='sleep']) .rest-ready :is(.cat-sprite, .cat-detail) { display: none; }
+  .home-cat:is([data-pose='idle'], [data-pose='sit'], [data-pose='nap'], [data-pose='sleep']) .rest-ready .cat-rest { display: block; }
+  .home-cat:is([data-pose='idle'], [data-pose='sit'], [data-pose='nap'], [data-pose='sleep']) .rest-ready .cat-rest img {
+    animation: cat-rest-loop var(--cat-rest-period, 3.6s) steps(48) infinite;
+  }
+}
+@keyframes cat-rest-loop { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+
+/* Fallback until the full-body resting atlas loads. */
 .home-cat[data-pose='idle'] .cat-sprite {
   clip-path: polygon(36px 0, 100% 0, 100% 100%, 0 100%, 0 26px, 36px 26px);
   transform-origin: center bottom;

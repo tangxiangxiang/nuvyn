@@ -83,6 +83,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
   let width = 0
   let embedded: YarnPose | undefined
   let altitude = 0
+  let bowlLift = 0
   const limit = (el: HTMLElement) => Math.max(0, width - el.offsetWidth)
   const place = (el: HTMLElement, x: number) => { el.style.transform = translate(clampCatPosition(x, limit(el))) }
 
@@ -212,8 +213,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     const dy = revealYarn() || altitude
     altitude = 0
     yarnArt.style.transform = ''
-    delete stage.dataset.bowl
-    delete stage.dataset.food
+    hideBowl()
     pose('static')
     return dy
   }
@@ -233,6 +233,33 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     setBallLift(lift)
   }
 
+  function showBowl(position: number, food: CatFood) {
+    place(bowl, position)
+    stage.dataset.food = food
+    stage.dataset.bowl = 'true'
+    // The bowl stays within the existing lane while held in mid-air.
+    bowlLift = Math.max(0, Math.min(22, stage.clientHeight - bowl.offsetHeight))
+    bowl.style.translate = `0 ${-bowlLift}px`
+  }
+
+  async function landBowl(stationary: boolean, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const height = bowlLift
+    bowlLift = 0
+    bowl.style.translate = ''
+    if (stationary || height < .5) return
+    await animate(bowl, [{ translate: `0 ${-height}px` }, { translate: '0 0px' }],
+      Math.max(80, Math.sqrt(2 * height / 1800) * 1000), signal, 'ease-in')
+    signal.throwIfAborted()
+  }
+
+  function hideBowl() {
+    bowlLift = 0
+    bowl.style.translate = ''
+    delete stage.dataset.bowl
+    delete stage.dataset.food
+  }
+
   resize(true)
   return {
     get limit() { return limit(cat) },
@@ -241,12 +268,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
     resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall, setBallLift,
-    showBowl: (position: number, food: CatFood) => {
-      place(bowl, position)
-      stage.dataset.food = food
-      stage.dataset.bowl = 'true'
-    },
-    hideBowl: () => { delete stage.dataset.bowl; delete stage.dataset.food },
+    showBowl, landBowl, hideBowl,
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),

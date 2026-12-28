@@ -101,5 +101,15 @@
     "column": 0,
     "row": 4,
     "yarn": null
+  },
+  "sit": {
+    "column": 1,
+    "row": 4,
+    "yarn": null
+  },
+  "nap": {
+    "column": 2,
+    "row": 4,
+    "yarn": null
   }
 }

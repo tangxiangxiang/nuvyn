@@ -5,15 +5,17 @@ import { createCatMotion, planYarnDrop, turnDuration } from '../homeCatMotion'
 
 function setup() {
   const stage = document.createElement('div')
-  Object.defineProperty(stage, 'clientWidth', { value: 500 })
+  Object.defineProperties(stage, { clientWidth: { value: 500 }, clientHeight: { value: 48 } })
   const track = () => {
     const el = document.createElement('div')
     el.style.transform = 'none'
     return el
   }
   const bowl = track()
-  const scene = createCatMotion({ stage, cat: track(), yarn: track(), yarnArt: track(), bowl })
-  return { stage, scene, bowl }
+  Object.defineProperty(bowl, 'offsetHeight', { value: 14 })
+  const cat = track()
+  const scene = createCatMotion({ stage, cat, yarn: track(), yarnArt: track(), bowl })
+  return { stage, scene, bowl, cat }
 }
 
 describe('Home cat motion ownership', () => {
@@ -119,13 +121,16 @@ describe('Home cat motion ownership', () => {
   })
 
   it('shows the bowl only while feeding and clears it on reset', async () => {
-    const { stage, scene } = setup()
+    const { stage, scene, bowl } = setup()
     const owner = new AbortController()
     const feeding = interact(scene, 'feed', true, owner.signal)
     expect(stage.dataset.pose).toBe('begging')
+    expect(stage.dataset.bowl).toBe('true')
+    expect(bowl.style.translate).toBe('0 -22px')
     await vi.advanceTimersByTimeAsync(200)
     expect(stage.dataset.bowl).toBe('true')
     expect(stage.dataset.pose).toBe('eating')
+    expect(bowl.style.translate).toBe('')
     await vi.runAllTimersAsync()
     await feeding
     expect(stage.dataset.bowl).toBeUndefined()
@@ -142,17 +147,19 @@ describe('Home cat motion ownership', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('keeps looking toward the user while feed is held, then eats one serving', async () => {
-    const { stage, scene } = setup()
+  it('faces the suspended bowl while feed is held, then eats one serving', async () => {
+    const { stage, scene, bowl } = setup()
     const held = new AbortController()
     const feeding = interact(scene, 'feed', true, new AbortController().signal, held.signal)
     await vi.advanceTimersByTimeAsync(3000)
     expect(stage.dataset.pose).toBe('begging')
-    expect(stage.dataset.bowl).toBeUndefined()
+    expect(stage.dataset.bowl).toBe('true')
+    expect(bowl.style.translate).toBe('0 -22px')
     expect(vi.getTimerCount()).toBe(0)
     held.abort()
     await vi.advanceTimersByTimeAsync(0)
     expect(stage.dataset.pose).toBe('eating')
+    expect(bowl.style.translate).toBe('')
     expect(['kibble', 'fish']).toContain(stage.dataset.food)
     await vi.advanceTimersByTimeAsync(650)
     expect(stage.dataset.pose).toBe('satisfied')
@@ -180,6 +187,48 @@ describe('Home cat motion ownership', () => {
     await pet
   })
 
+  it('drops the bowl vertically without moving its horizontal serving position', async () => {
+    const { stage, scene, bowl } = setup()
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+    Object.defineProperty(bowl, 'animate', { value: animate })
+    scene.showBowl(140, 'fish')
+    const x = bowl.style.transform
+    expect(bowl.style.translate).toBe('0 -22px')
+    await scene.landBowl(false, new AbortController().signal)
+    expect(animate).toHaveBeenCalledWith(
+      [{ translate: '0 -22px' }, { translate: '0 0px' }],
+      expect.objectContaining({ duration: expect.any(Number), easing: 'ease-in' }),
+    )
+    expect(bowl.style.transform).toBe(x)
+    expect(bowl.style.translate).toBe('')
+    expect(stage.dataset.bowl).toBe('true')
+    scene.reset()
+    expect(stage.dataset.bowl).toBeUndefined()
+  })
+
+  it('faces inward to the raised bowl when feeding near the right edge', async () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene, bowl, cat } = setup()
+    cat.style.transform = 'translateX(490px)'
+    const held = new AbortController()
+    const owner = new AbortController()
+    const feeding = interact(scene, 'feed', false, owner.signal, held.signal)
+    expect(stage.dataset.pose).toBe('begging')
+    expect(stage.dataset.facing).toBe('left')
+    expect(parseFloat(bowl.style.transform.slice('translateX('.length))).toBeLessThan(490)
+    expect(bowl.style.translate).toBe('0 -22px')
+    owner.abort()
+    scene.reset()
+    await expect(feeding).rejects.toBe(owner.signal.reason)
+    expect(bowl.style.translate).toBe('')
+    expect(stage.dataset.bowl).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it.each([1, -1] as const)('places the bowl in front of the cat facing %s', async direction => {
     const { stage, scene, bowl } = setup()
     scene.orient(direction)
@@ -189,6 +238,48 @@ describe('Home cat motion ownership', () => {
     expect(bowl.style.transform).toBe(`translateX(${direction === 1 ? 56 : 18}px)`)
     await vi.runAllTimersAsync()
     await feeding
+  })
+
+  it('takes a quiet seated rest without moving or embedding yarn, then cancels immediately', async () => {
+    const { stage, scene } = setup()
+    vi.spyOn(Math, 'random').mockReturnValue(.31)
+    const owner = new AbortController()
+    const task = live(scene, owner.signal)
+    await vi.advanceTimersByTimeAsync(3300)
+    expect(stage.dataset.pose).toBe('sit')
+    expect(stage.dataset.embeddedYarn).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(1)
+    owner.abort()
+    scene.reset()
+    await expect(task).rejects.toBe(owner.signal.reason)
+    expect(stage.dataset.pose).toBe('static')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('naps in place when yarn is distant, preserving its position and ownership', async () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene } = setup()
+    scene.placeBall(350)
+    const ball = scene.ball
+    vi.spyOn(Math, 'random').mockReturnValue(.65)
+    const owner = new AbortController()
+    const task = live(scene, owner.signal)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(stage.dataset.pose).toBe('nap')
+    expect(scene.x).toBe(0)
+    expect(scene.ball).toBe(ball)
+    expect(stage.dataset.embeddedYarn).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(19000)
+    expect(stage.dataset.pose).toBe('nap')
+    owner.abort()
+    scene.reset()
+    await expect(task).rejects.toBe(owner.signal.reason)
+    expect(scene.ball).toBe(ball)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('clears the autonomous pause immediately and leaves only the replacement interaction', async () => {

@@ -231,7 +231,10 @@ test('Home search shortcut is unavailable while Board retains search', async ({ 
 })
 
 test('Home cat atlas preserves the aspect ratio of every sprite cell', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
+  // Authentication and lazy Home mounting are separate from sprite playback.
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const sprite = page.locator('.home-cat .cat-sprite')
   await expect(sprite).toBeVisible()
   const geometry = await sprite.evaluate(async element => {
@@ -254,6 +257,87 @@ test('Home cat atlas preserves the aspect ratio of every sprite cell', async ({ 
   expect(geometry.width / 4).toBe(96)
   expect(geometry.height / (geometry.naturalHeight / 96)).toBe(48)
   expect(geometry.naturalWidth / 4).toBe(192)
+})
+
+test('Home cat rests with grounded full-body frames, gentle blinking and seated idle', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .31 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  // Authentication and lazy Home mounting are separate from sprite playback.
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  const strip = stage.locator('.cat-rest img')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(strip).toBeVisible()
+  const original = await cat.boundingBox()
+  const ball = stage.locator('.cat-ball-track')
+  const ballPosition = await ball.boundingBox()
+  const playback = await strip.evaluate(async (image: HTMLImageElement) => {
+    await image.decode()
+    const styles = getComputedStyle(image)
+    const animation = image.getAnimations()[0]!
+    const elapsed = animation.currentTime
+    const duration = Number(animation.effect!.getTiming().duration)
+    const frames = [0, 12, 30, 47].map(i => {
+      animation.currentTime = (i + .5) * duration / 48
+      return Math.abs(new DOMMatrixReadOnly(getComputedStyle(image).transform).m41 / 96)
+    })
+    animation.currentTime = elapsed
+    return { width: image.naturalWidth, height: image.naturalHeight, frames, duration, timing: styles.animationTimingFunction }
+  })
+  expect(playback.width).toBe(192 * 48)
+  expect(playback.height).toBe(96 * 4)
+  expect(playback.frames).toEqual([0, 12, 30, 47])
+  expect(playback.duration).toBe(3600)
+  expect(playback.timing).toContain('steps(48')
+  await expect(stage).toHaveAttribute('data-pose', 'sit', { timeout: 7000 })
+  await expect(strip).toHaveCSS('top', '-48px')
+  await expect(strip).toHaveCSS('animation-duration', '4.2s')
+  expect(await cat.boundingBox()).toEqual(original)
+  expect(await ball.boundingBox()).toEqual(ballPosition)
+  await expect(stage).not.toHaveAttribute('data-embedded-yarn', 'true')
+  await cat.screenshot({ path: testInfo.outputPath('seated.png') })
+  const root = page.locator('html')
+  if (await root.getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+  await expect(root).toHaveAttribute('data-theme', 'dark')
+  await expect(stage).toHaveAttribute('data-pose', 'sit')
+  await expect(stage.locator('.cat-drawing')).toHaveCSS('filter', /drop-shadow/)
+  await cat.screenshot({ path: testInfo.outputPath('seated-dark.png') })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect(strip).toBeHidden()
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+})
+
+test('Home cat sleeps without pulling distant yarn and wakes on interaction', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .65 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  // Authentication and lazy Home mounting are separate from sprite playback.
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const ball = stage.getByRole('button', { name: /^毛线球：/ })
+  const cat = stage.locator('.cat-track')
+  const original = await cat.boundingBox()
+  await ball.focus()
+  for (let i = 0; i < 8; i++) await ball.press('ArrowRight')
+  const distant = await stage.locator('.cat-ball-track').boundingBox()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(stage).toHaveAttribute('data-pose', 'nap', { timeout: 8000 })
+  const strip = stage.locator('.cat-rest img')
+  await expect(strip).toBeVisible()
+  await expect(strip).toHaveCSS('top', '-96px')
+  await expect(strip).toHaveCSS('animation-duration', '4.8s')
+  await expect(stage.locator('.cat-ball')).toBeVisible()
+  expect(await cat.boundingBox()).toEqual(original)
+  expect(await stage.locator('.cat-ball-track').boundingBox()).toEqual(distant)
+  await cat.screenshot({ path: testInfo.outputPath('nap.png') })
+  await stage.getByRole('button', { name: '抚摸小猫', exact: true }).click()
+  await expect(stage).toHaveAttribute('data-pose', 'petting')
+  await expect(strip).toBeHidden()
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  expect(await stage.locator('.cat-ball-track').boundingBox()).toEqual(distant)
 })
 
 test('Home cat runs with the complete frame strip and a stride-timed loop', async ({ page }) => {
@@ -580,9 +664,10 @@ test('Home cat yawns without additional objects without moving the track or hidi
   await expect(stage.locator('.cat-ball')).toBeVisible()
 })
 
-test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }) => {
+test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const controls = page.getByRole('group', { name: '小黑猫互动' })
   const actions = page.locator('.cat-actions')
@@ -605,10 +690,32 @@ test('Cat interactions interrupt each other without queued actions or extra obje
   await page.mouse.down()
   await expect(scene).toHaveAttribute('data-pose', 'begging')
   await expect(scene.locator('.cat-drawing')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)')
-  await expect(scene.locator('.cat-bowl-track')).toBeHidden()
+  const bowl = scene.locator('.cat-bowl-track')
+  await expect(bowl).toBeVisible()
+  const raised = (await bowl.boundingBox())!
+  const sceneBounds = (await scene.boundingBox())!
+  expect(raised.y + raised.height).toBeLessThan(sceneBounds.y + sceneBounds.height - 10)
+  await expect(scene).toHaveAttribute('data-facing', 'right')
+  await scene.screenshot({ path: testInfo.outputPath('bowl-held.png') })
+  // Observe the native fall itself rather than assuming a later ground
+  // position proves the motion was animated. Capture in the release turn.
+  await fish.evaluate(button => {
+    button.addEventListener('pointerup', () => {
+      queueMicrotask(() => {
+        const scene = document.querySelector('.home-cat')!
+        const landing = scene.querySelector('.cat-bowl-track')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
+        scene.setAttribute('data-test-bowl-fall', JSON.stringify(landing?.getKeyframes().map(frame => frame.translate) ?? []))
+      })
+    }, { once: true })
+  })
   await page.mouse.up()
-  await expect(scene.locator('.cat-bowl-track')).toBeVisible()
-  const dish = await scene.locator('.cat-bowl-track').boundingBox()
+  await expect(scene).toHaveAttribute('data-test-bowl-fall', /-22px/)
+  await expect.poll(async () => {
+    const box = (await bowl.boundingBox())!
+    return box.y + box.height
+  }).toBeCloseTo(sceneBounds.y + sceneBounds.height, 0)
+  const dish = await bowl.boundingBox()
+  expect(dish!.x).toBeCloseTo(raised.x, 0)
   await expect(scene).toHaveAttribute('data-pose', 'eating')
   await expect(scene.locator('.cat-feed')).toBeVisible()
   await expect(scene.locator('.cat-bowl-track img:visible')).toHaveCount(1)
@@ -987,6 +1094,7 @@ test('Home cat cancels held feeding without leaving a bowl or a queued serving',
   // next idle cycle; these are real pointer presses on the mounted control.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const toggle = page.getByRole('button', { name: '互动选项' })
   const fish = page.getByRole('button', { name: '喂食' })
@@ -1001,6 +1109,8 @@ test('Home cat cancels held feeding without leaving a bowl or a queued serving',
     await fish.hover()
     await page.mouse.down()
     await expect(scene).toHaveAttribute('data-pose', 'begging')
+    await expect(bowl).toBeVisible()
+    await expect(bowl).toHaveCSS('translate', '0px -22px')
     const pointerId = Number(await fish.getAttribute('data-test-pointer-id'))
     expect(pointerId).toBeGreaterThan(0)
     if (cancellation === 'escape') await page.keyboard.press('Escape')

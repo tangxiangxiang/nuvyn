@@ -16,10 +16,13 @@ to append those poses. The combined atlas is 768×480 pixels.
 Feeding uses the owner's two 4914×768 JPEG sequences. Run
 `node scripts/home-cat-feed-strip.mjs FOOD.jpg FISH.jpg [OUTPUT_DIR]`
 with the project's Playwright Chromium installed. The 13 slots in `feed.png`
-share the same ground and mouth anchors. The cat looks right while Feed is
-held. On release, one of the two dishes appears at x=67 in the 96px slot
-(mirrored for leftward travel). It stays still through the last head lift
-and fades out while the cat rests.
+share the same ground and mouth anchors. On press, the selected dish is
+held up to 22px above its serving position; the cat faces it, including at
+either lane edge. Release drops the dish vertically with an abortable
+native animation, then the cat approaches the mouth anchor x=67 in the
+96px slot (mirrored for leftward travel). The dish stays still through the
+last head lift and fades out while the cat rests. Reduced motion settles
+directly on release. Cancelling a hold removes the raised dish immediately.
 
 Walking uses the owner's PixelForge export `小猫_pixel_frames.zip`
 (SHA-256 `e52042604106e4f213a3aa1278486dd652fbe4fcc378e0c26374b7c9fcbabbcd`).
@@ -129,3 +132,20 @@ the exact original above and Pillow, NumPy and SciPy. A clipboard copy or
 re-encoded PNG may look identical but fail the source hash check. Keep that
 check intact. The atlas and manifest are sufficient for playback. No
 art-processing library runs in the browser.
+
+Quiet rest uses a 48-frame, four-row lossless WebP atlas (`rest.webp`,
+9216×384). Standing idle retains the exact original key pose, with local
+motion of the chest, tail and ear and a brief blink formed from the original
+eyes. Seated idle rests both forepaws on the ground. The independent nap
+and the existing sleep-with-yarn variant breathe slowly; the baked yarn
+anchor remains stationary. The rows play at 3.6s, 4.2s, 4.8s and 4.8s
+respectively, without moving the actor track. New seated and nap key poses
+are packed into the previously unused atlas cells 17 and 18. Regenerate the
+rest loops with `python scripts/home-cat-rest-sprites.py [ASSET_DIR]`; the
+optional `--source REST_SHEET.png` packs the exact transparent source sheet
+(hash checked in the script). No browser art-processing dependency is added.
+The original idle and other existing atlas cells are unchanged. A seated
+rest lasts 8–20 seconds. When yarn is too far away to sleep beside, the cat
+naps in place instead; the existing 20–70-second rest and cancellable
+choreography apply to both variants. Reduced motion continues to show
+the static original standing pose, and visibility changes cancel active rest.
