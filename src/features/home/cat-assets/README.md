@@ -230,3 +230,9 @@ walking strip cannot load, the original baked carrying pose is retained.
 A stationary carry at the lane edge starts with a zero stride count, never
 replaying the previous walk. The actual carrying travel assigns its own
 finite stride count before movement begins.
+
+The held bowl's orientation follows its actual side relative to the current
+kitten, not a future serving pose. After the bowl lands, the kitten approaches
+the selected mouth anchor and, if needed, turns in place before eating. This
+preserves the exact dish location even when approaching from the opposite
+direction on a near-edge placement.

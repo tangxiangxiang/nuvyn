@@ -417,6 +417,43 @@ describe('Home cat motion ownership', () => {
     expect(bowl.style.translate).toBe('')
   })
 
+  it.each([1, -1] as const)('looks at a near suspended dish and faces its actual mouth anchor after approaching from %s', async side => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene, bowl, cat } = setup()
+    Object.defineProperty(cat, 'offsetWidth', { value: 96 })
+    Object.defineProperty(bowl, 'offsetWidth', { value: 22 })
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+    Object.defineProperty(cat, 'animate', { value: animate })
+    Object.defineProperty(bowl, 'animate', { value: animate })
+    scene.placeCat(side === 1 ? 0 : 404, 0)
+    scene.orient(side)
+    const owner = new AbortController()
+    const held = new AbortController()
+    const feeding = interact(scene, 'feed', false, owner.signal, held.signal)
+    const center = side === 1 ? 63 : 437
+    scene.moveHeldBowl(center, 18)
+    expect(scene.direction).toBe(side)
+    const serving = scene.bowlTarget()
+    expect(serving.direction).toBe(-side)
+    expect(serving.target + serving.anchor).toBe(center)
+    const preview = bowl.style.transform
+    held.abort()
+    await vi.advanceTimersByTimeAsync(turnDuration)
+    expect(stage.dataset.pose).toBe('eating')
+    expect(scene.direction).toBe(serving.direction)
+    expect(scene.x).toBe(serving.target)
+    expect(bowl.style.transform).toBe(preview)
+    expect(bowl.style.translate).toBe('')
+    await vi.runAllTimersAsync()
+    await feeding
+    expect(stage.dataset.bowl).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('uses the final dragged bowl position when releasing a reduced-motion feeding', async () => {
     vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
     vi.stubGlobal('DOMMatrixReadOnly', class {

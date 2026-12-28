@@ -1578,7 +1578,8 @@ test('Home cat returns a single outward-falling ball when petting interrupts a t
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const ball = scene.getByRole('button', { name: /^毛线球：/ })
   await expect(scene).toHaveAttribute('data-pose', 'idle')
@@ -1593,34 +1594,50 @@ test('Home cat turns through five grounded frames without shifting its track', a
   await expect(ball).toHaveClass(/is-dragging/)
   await page.mouse.move(lane.x + 30, lane.y + lane.height - 6)
   await page.mouse.up()
-  await ball.click()
-  const result = await page.waitForFunction(() => {
-    const stage = document.querySelector<HTMLElement>('.home-cat[data-pose="turn"]')
-    const img = stage?.querySelector<HTMLImageElement>('.cat-turn-frames img')
-    const animation = img?.getAnimations()[0]
-    if (!img?.offsetWidth || !animation) return
-    const track = stage!.querySelector('.cat-track')!
-    const duration = Number(animation.effect!.getTiming().duration)
-    const elapsed = animation.currentTime
-    const width = img.parentElement!.clientWidth
-    const startX = track.getBoundingClientRect().x
-    const frames = Array.from({ length: 5 }, (_, i) => {
-      animation.currentTime = i < 4 ? (i + .5) * duration / 4 : duration
-      return Math.abs(new DOMMatrixReadOnly(getComputedStyle(img).transform).m41 / width)
+  // The chase may turn several times. Observe the first right-to-left
+  // native turn in the browser, not a later turn after driver round trips.
+  await scene.evaluate(stage => {
+    const inspect = () => {
+      if (stage.dataset.pose !== 'turn' || stage.dataset.turnFrom !== 'right' || stage.hasAttribute('data-test-ground-turn')) return
+      const img = stage.querySelector<HTMLImageElement>('.cat-turn-frames img')!
+      if (!img.offsetWidth) return
+      const animation = img.getAnimations()[0]
+      if (!animation) { requestAnimationFrame(inspect); return }
+      const track = stage.querySelector('.cat-track')!
+      const duration = Number(animation.effect!.getTiming().duration)
+      const elapsed = animation.currentTime ?? 0
+      const width = img.parentElement!.clientWidth
+      const startX = track.getBoundingClientRect().x
+      const frames = Array.from({ length: 5 }, (_, i) => {
+        animation.currentTime = i < 4 ? (i + .5) * duration / 4 : duration
+        return Math.abs(new DOMMatrixReadOnly(getComputedStyle(img).transform).m41 / width)
+      })
+      animation.currentTime = elapsed
+      stage.setAttribute('data-test-ground-turn', JSON.stringify({
+        frames, from: stage.dataset.turnFrom, count: img.naturalWidth / 192, height: img.naturalHeight,
+        displacement: track.getBoundingClientRect().x - startX,
+      }))
+    }
+    const observer = new MutationObserver(() => {
+      inspect()
+      if (stage.hasAttribute('data-test-ground-turn') && stage.dataset.facing === 'left' && !stage.dataset.turnFrom) {
+        stage.setAttribute('data-test-ground-turn-done', 'true')
+        observer.disconnect()
+      }
     })
-    animation.currentTime = elapsed
-    return { frames, from: stage!.dataset.turnFrom, count: img.naturalWidth / 192, height: img.naturalHeight,
-      displacement: track.getBoundingClientRect().x - startX }
+    observer.observe(stage, { attributes: true, attributeFilter: ['data-pose', 'data-facing', 'data-turn-from'] })
   })
-  expect(await result.jsonValue()).toEqual({ frames: [0, 1, 2, 3, 4], from: 'right', count: 5, height: 96, displacement: 0 })
-  await expect(scene).toHaveAttribute('data-facing', 'left')
-  await expect(scene).not.toHaveAttribute('data-turn-from')
+  await ball.click()
+  await expect(scene).toHaveAttribute('data-test-ground-turn', /frames/)
+  expect(JSON.parse((await scene.getAttribute('data-test-ground-turn'))!))
+    .toEqual({ frames: [0, 1, 2, 3, 4], from: 'right', count: 5, height: 96, displacement: 0 })
+  await expect(scene).toHaveAttribute('data-test-ground-turn-done', 'true')
 })
 
 test('Home cat tracks a dragged suspended food bowl and lands at the final serving position', async ({ page }, testInfo) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
   await page.getByRole('article', { name: 'HOME' }).waitFor()
   const scene = page.locator('.home-cat')
   const cat = scene.locator('.cat-track')
@@ -1664,6 +1681,66 @@ test('Home cat tracks a dragged suspended food bowl and lands at the final servi
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(bowl).toBeHidden()
 })
+
+for (const side of ['right', 'left'] as const) {
+  test(`Home cat faces a near suspended bowl on the ${side} before turning to eat at its final mouth anchor`, async ({ page }) => {
+    await page.addInitScript(() => { Math.random = () => .1 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const stage = page.locator('.home-cat')
+    const cat = stage.locator('.cat-track')
+    const bowl = stage.locator('.cat-bowl-track')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    const lane = (await stage.boundingBox())!
+    if (side === 'left') {
+      const origin = (await cat.boundingBox())!
+      await page.mouse.move(origin.x + origin.width / 2, origin.y + 22)
+      await page.mouse.down()
+      await expect(stage.locator('.cat-hit')).toHaveClass(/is-dragging/)
+      await page.mouse.move(lane.x + lane.width - origin.width / 2 + 20, origin.y + 22)
+      await page.mouse.up()
+      await expect(stage).toHaveAttribute('data-pose', 'idle')
+    }
+    const initial = (await cat.boundingBox())!
+    const target = side === 'right' ? lane.x + 63 : lane.x + lane.width - 63
+    await page.getByRole('button', { name: '互动选项' }).click()
+    const fish = page.getByRole('button', { name: '喂食', exact: true })
+    await fish.hover()
+    await page.mouse.down()
+    await expect(stage).toHaveAttribute('data-pose', 'begging')
+    // Move past the long-press drag threshold before placing a nearby dish.
+    await page.mouse.move(lane.x + lane.width / 2, lane.y + 8)
+    await page.mouse.move(target, lane.y + 18)
+    await expect(stage).toHaveAttribute('data-facing', side)
+    const held = (await bowl.boundingBox())!
+    expect(held.x + held.width / 2).toBeCloseTo(target, 0)
+    expect((await cat.boundingBox())!.x).toBeCloseTo(initial.x, 0)
+    await stage.evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.dataset.pose !== 'eating') return
+        const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
+        const bowl = el.querySelector('.cat-bowl-track')!.getBoundingClientRect()
+        const facing = el.dataset.facing
+        const mouth = actor.x + (facing === 'right' ? 67 : 29)
+        el.setAttribute('data-test-near-eating', JSON.stringify({
+          facing, x: bowl.x, bottom: bowl.bottom, mouthError: Math.abs(mouth - bowl.x - bowl.width / 2),
+        }))
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    })
+    await page.mouse.up()
+    await expect(stage).toHaveAttribute('data-test-near-eating', /mouthError/)
+    const result = JSON.parse((await stage.getAttribute('data-test-near-eating'))!)
+    expect(result.facing).toBe(side === 'right' ? 'left' : 'right')
+    expect(result.mouthError).toBeLessThan(1)
+    expect(result.x).toBeCloseTo(held.x, 0)
+    expect(result.bottom).toBeCloseTo(lane.y + lane.height, 0)
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await expect(bowl).toBeHidden()
+  })
+}
 
 for (const cancellations of [['pointercancel', 'lostpointercapture'], ['escape', 'blur']] as const) {
   test(`Home cat cancels held feeding without leaving a bowl or a queued serving (${cancellations.join(', ')})`, async ({ page }) => {

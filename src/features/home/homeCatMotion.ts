@@ -329,8 +329,11 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     // Follow the pointer's center, but never pass through the floor or the
     // top of the existing lane. A held dish always has a tiny clearance.
     setBowlLift(Math.max(3, stage.clientHeight - bowl.offsetHeight / 2 - y))
-    // A pointer exactly above the head need not flip the drawing back/forth.
-    if (Math.abs(bowlCenter - origin - cat.offsetWidth / 2) > 4) orient(plan.direction)
+    // Look at the dish's actual side while it is held. The nearest
+    // feasible serving pose may face the opposite way after the cat moves
+    // around a dish placed very close to a lane edge.
+    const side = bowlCenter - origin - cat.offsetWidth / 2
+    if (Math.abs(side) > 4) orient(side > 0 ? 1 : -1)
   }
 
   async function landBowl(stationary: boolean, signal: AbortSignal) {
