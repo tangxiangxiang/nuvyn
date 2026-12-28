@@ -1,6 +1,7 @@
 import Database, { type Database as DatabaseT } from 'better-sqlite3'
 import { createHash } from 'node:crypto'
 import { setImmediate as yieldEventLoop } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { ApiRequestError } from '../apiErrors.js'
 import { readBoundedBody } from '../apiBody.js'
 import { deductionTotal } from '../../shared/ledgerIncome.js'
@@ -18,7 +19,10 @@ import { parseAccountPatchRequest, parseCategoryPatchRequest, parseTransactionPa
 
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const equal = (a: unknown, b: unknown) => a === b || canonicalExchangeJson(a) === canonicalExchangeJson(b)
-const fingerprint = (format: string, value: unknown) => createHash('sha256').update(format + ':1\n').update(canonicalExchangeJson(value)).digest('hex')
+function fingerprint(format: string, value: unknown, observe?: PlanOptions['observe']) {
+  const json = measured(observe, format + '.canonical', () => canonicalExchangeJson(value))
+  return measured(observe, format + '.sha256', () => createHash('sha256').update(format + ':1\n').update(json).digest('hex'))
+}
 type Row = Record<string, unknown>
 function fail(code: ConstructorParameters<typeof LedgerError>[0], message: string, details?: ConstructorParameters<typeof LedgerError>[3]): never {
   throw new LedgerError(code, 409, message, details)
@@ -67,6 +71,7 @@ function prepareOperations(snapshot: LedgerExchangeSnapshot, input: LedgerExchan
   const categoryById = new Map(categories.map(row => [row.id, row]))
   const transactionById = new Map(transactions.map(row => [row.id, row]))
   const additions = new Map<string, LedgerExchangeChange>(input.changes.filter(row => row.kind === 'transaction').map(row => [row.id, row]))
+  const directIds = new Set(additions.keys())
   const mapped = new Set<string>()
   const mappings: LedgerImportMapping[] = []
   for (const mapping of input.categoryMappings) {
@@ -132,7 +137,7 @@ function prepareOperations(snapshot: LedgerExchangeSnapshot, input: LedgerExchan
       expected = mutable
     }
     return { kind: change.kind, id: change.id, expectedVersion, patch, expected,
-      source: mapped.has(change.id) && !input.changes.some(row => row.kind === 'transaction' && row.id === change.id) ? 'mapping' : 'direct',
+      source: change.kind === 'transaction' && mapped.has(change.id) && !directIds.has(change.id) ? 'mapping' : 'direct',
       mappingField: mapped.has(change.id), target }
   })
   // Topological order of moves into available names. No temporary names, no
@@ -173,7 +178,7 @@ const rawColumns: Readonly<Record<string, string>> = {
 }
 /** Capture authority tables including unexported fields, exact journal and
  * SQLite sequence state. Both isolated and real executions use this check. */
-function authority(db: DatabaseT) {
+function authority(db: DatabaseT, observe?: PlanOptions['observe']) {
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND (name LIKE 'ledger_%' OR name IN ('projects','project_references','settings')) ORDER BY name").pluck().all() as string[]
   const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
   const result = new Map([...tables, 'sqlite_sequence'].map(table => {
@@ -183,31 +188,52 @@ function authority(db: DatabaseT) {
     // Preserve even out-of-range SQLite integers losslessly; Ledger's public
     // fields still use checked safe integers. Tagged arrays cannot collide
     // with SQLite scalar values.
-    for (const row of rows) for (const [key, value] of Object.entries(row))
+    for (const row of rows) for (const key of Object.keys(row)) {
+      const value = row[key]
       if (typeof value === 'bigint') row[key] = Number.isSafeInteger(Number(value)) ? Number(value) : ['sqlite-int64', String(value)]
+    }
     return [table, rows]
   }))
   // Bind logical DDL (not physical rootpage allocation) to the independently
   // authenticated backup. A live trigger or schema change must not inherit a
   // verified backup proof merely because the Ledger rows still match.
-  result.set('sqlite_schema', db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all() as Row[])
+  result.set('sqlite_schema', measured(observe, 'ddlRead', () =>
+    db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all() as Row[]))
   return result
 }
 // Never expose this digest to the client; it includes the hidden Ledger fields.
 type Authority = ReturnType<typeof authority>
-function authorityDigest(rows: Authority): string {
-  return fingerprint('nuvyn-ledger-import-authority', [...rows])
+function authorityDigest(rows: Authority, observe?: PlanOptions['observe']): string {
+  return fingerprint('nuvyn-ledger-import-authority', [...rows], observe)
 }
 export function ledgerImportAuthorityDigest(db: DatabaseT): string {
   return authorityDigest(authority(db))
 }
-function verifyRawChanges(before: ReturnType<typeof authority>, after: ReturnType<typeof authority>, allowed: Map<string, Map<string, Set<string>>>, journal: readonly { entity: string; entity_id: string }[], revision: number) {
+// Each SELECT has a fixed column set. Compare every cell, including exact
+// authorized values, without serializing the same column names per row.
+function verifyRows(before: Row[], after: Row[], expected?: Map<string, Row>) {
+  invariant(before.length === after.length)
+  if (!before.length) return
+  const keys = Object.keys(before[0]!)
+  invariant(keys.length === Object.keys(after[0]!).length && keys.every(key => Object.hasOwn(after[0]!, key)))
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i]!, b = after[i]!
+    const patch = expected?.get(String(a.id))
+    for (const key of keys) {
+      const value = patch && Object.hasOwn(patch, key) ? patch[key] : a[key]
+      invariant(value === b[key] || isDeepStrictEqual(value, b[key]))
+    }
+  }
+}
+function verifyRawChanges(before: Authority, after: Authority, allowed: Map<string, Map<string, Row>>, journal: readonly { entity: string; entity_id: string }[], revision: number, observe?: PlanOptions['observe']) {
   invariant(equal([...before.keys()], [...after.keys()]))
   for (const [table, rows] of before) {
     if (table === 'ledger_ai_changes') {
+      const start = observe ? performance.now() : 0
       const expected = [...rows, ...journal.map((entry, index) => ({ ...entry, revision: revision + index + 1 }))]
         .filter(entry => !journal.length || Number(entry.revision) > revision + journal.length - 16384)
-      invariant(equal(expected, after.get(table)))
+      verifyRows(expected, after.get(table)!)
+      observe?.('revisionJournal', performance.now() - start)
       continue
     }
     if (table === 'sqlite_sequence') {
@@ -217,36 +243,34 @@ function verifyRawChanges(before: ReturnType<typeof authority>, after: ReturnTyp
       invariant(equal(expected, after.get(table)))
       continue
     }
-    const changed = after.get(table)!
-    invariant(rows.length === changed.length)
-    const permissions = allowed.get(table)
-    for (let i = 0; i < rows.length; i++) {
-      const a = rows[i]!, b = changed[i]!
-      const fields = permissions?.get(String(a.id))
-      invariant(equal(Object.keys(a), Object.keys(b)))
-      for (const key of Object.keys(a)) if (!fields?.has(key)) invariant(equal(a[key], b[key]))
-    }
+    if (table === 'sqlite_schema') measured(observe, 'ddlCompare', () => verifyRows(rows, after.get(table)!))
+    else verifyRows(rows, after.get(table)!, allowed.get(table))
   }
 }
 
 export type PlanOptions = {
   now?: () => number; signal?: AbortSignal; afterSnapshot?: () => void
+  beforeSerialize?: (snapshot: LedgerExchangeSnapshot) => void
   /** Optional isolated benchmark observer; never exposed to a request. */
   observe?: (stage: string, elapsedMs: number) => void
 }
 
 export type CompletedPlan = { plan: LedgerImportPlan; json: string; resultFingerprint: string }
 
-function measured<T>(observe: PlanOptions['observe'], stage: string, operation: () => T): T {
+export function measured<T>(observe: PlanOptions['observe'], stage: string, operation: () => T): T {
   if (!observe) return operation()
   const start = performance.now()
   try { return operation() } finally { observe(stage, performance.now() - start) }
 }
 
-export function checkedImportSnapshot(db: DatabaseT, input: LedgerExchangeChangeSet, now: number) {
+export function boundedImportSnapshot(db: DatabaseT, now: number) {
   if (Number(db.pragma('page_count', { simple: true })) * Number(db.pragma('page_size', { simple: true })) > LEDGER_IMPORT_LIMITS.databaseBytes) exchangeLimit('databaseBytes')
   if (Number(db.prepare('SELECT count(*) FROM ledger_transactions').pluck().get()) > LEDGER_IMPORT_LIMITS.transactions) exchangeLimit('transactions')
-  const before = createLedgerExchangeSnapshot(db, { now: () => now })
+  return createLedgerExchangeSnapshot(db, { now: () => now })
+}
+
+function checkedImportSnapshot(db: DatabaseT, input: LedgerExchangeChangeSet, now: number) {
+  const before = boundedImportSnapshot(db, now)
   if (before.state.sourceLedgerId !== input.baseline.sourceLedgerId) fail('ledger-exchange-source-mismatch', 'Ledger source identity differs')
   if (before.fingerprint !== input.baseline.fingerprint) fail('ledger-exchange-baseline-stale', 'Ledger changed; export again and generate a new change set')
   return before
@@ -260,6 +284,7 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
   // transaction. SQLite serialize includes committed WAL pages.
   let { before, bytes }: { before: LedgerExchangeSnapshot; bytes: Buffer | undefined } = db.transaction(() => {
     const before = measured(options.observe, 'snapshotRead', () => checkedImportSnapshot(db, input, now))
+    options.beforeSerialize?.(before)
     const bytes = measured(options.observe, 'databaseSerialize', () => db.serialize())
     if (bytes.byteLength > LEDGER_IMPORT_LIMITS.databaseBytes) exchangeLimit('databaseBytes')
     return { before, bytes }
@@ -277,22 +302,25 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
   // better-sqlite3 deserializes into its own sqlite3_malloc64 buffer.
   // Do not retain the serialized source image through the remaining stages.
   bytes = undefined
+  let result: CompletedPlan
   try {
     simulation.pragma('foreign_keys = ON')
     simulation.pragma('temp_store = MEMORY')
     invariant(measured(options.observe, 'cloneSnapshotRead', () => createLedgerExchangeSnapshot(simulation, { now: () => now })).fingerprint === before.fingerprint)
     simulation.exec('BEGIN IMMEDIATE')
     try {
-      const { rawAfter: _rawAfter, ...result } = yield* executeImportSteps(simulation, before, input, now, now, options)
+      const { plan, json, resultFingerprint } = yield* executeImportSteps(simulation, before, input, now, now, options)
       simulation.exec('COMMIT')
-      checkCancelled(options.signal)
-      if (measured(options.observe, 'finalSnapshotRead', () => createLedgerExchangeSnapshot(db, { now: () => now })).fingerprint !== before.fingerprint)
-        fail('ledger-exchange-baseline-stale', 'Ledger changed during preview; export again and regenerate the change set')
-      return result
+      result = { plan, json, resultFingerprint }
     } finally {
       if (simulation.inTransaction) simulation.exec('ROLLBACK')
     }
   } finally { simulation.close() }
+  checkCancelled(options.signal)
+  const current = measured(options.observe, 'finalSnapshotRead', () => db.transaction(() => boundedImportSnapshot(db, now)).deferred())
+  if (current.fingerprint !== before.fingerprint)
+    fail('ledger-exchange-baseline-stale', 'Ledger changed during preview; export again and regenerate the change set')
+  return result
 }
 
 /** Shared execution core. Caller owns an IMMEDIATE transaction; only the
@@ -302,8 +330,8 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
   authorize?: (snapshot: LedgerExchangeSnapshot, rawDigest: string) => void): Generator<void, CompletedPlan & { rawAfter: Authority }> {
   invariant(simulation.inTransaction)
   const { operations, mappings } = measured(options.observe, 'prepareOperations', () => prepareOperations(before, input))
-  const rawBefore = measured(options.observe, 'rawBefore', () => authority(simulation))
-  if (authorize) authorize(before, authorityDigest(rawBefore))
+  const rawBefore = measured(options.observe, 'rawBefore', () => authority(simulation, options.observe))
+  if (authorize) authorize(before, authorityDigest(rawBefore, options.observe))
   const repository = createLedgerRepository(simulation)
   const service = createLedgerService(simulation, repository, { now: () => writeTime, createId: () => fail('ledger-exchange-invariant', 'Simulation attempted to create a new identity') })
   const noOps: LedgerImportNoOp[] = []
@@ -312,6 +340,9 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
     equal((op.target as unknown as Row)[field], value))).map(op => [keyFor(op.kind, op.id), op]))
   const affectedCategories = new Set(operations.filter(op => op.kind === 'category' && effective.has(keyFor(op.kind, op.id))).map(op => op.id))
   const groupParents = new Map(before.state.transactions.filter(row => row.type === 'transfer' && row.groupId).map(row => [row.groupId!, effective.get(keyFor('transaction', row.id))]))
+  // Snapshot validation guarantees a single companion per live group.
+  const companions = new Map(before.state.transactions.filter(row => row.groupId && row.type !== 'transfer' && row.deletedAt === null)
+    .map(row => [row.groupId!, row]))
   const periodIds = new Set(before.state.transactions.filter(row => row.deletedAt === null && (
     effective.has(keyFor('transaction', row.id)) || (row.groupId && groupParents.get(row.groupId))
     || ('categoryId' in row && affectedCategories.has(row.categoryId)))).map(row => row.id))
@@ -322,8 +353,7 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
   yield
   checkCancelled(options.signal)
   const noop = Symbol('validated no-op')
-  // Only the private database can stay in a transaction across checkpoints;
-  // the live connection has no open transaction by this point.
+  // The live driver advances every checkpoint synchronously.
   const serviceStart = options.observe ? performance.now() : 0
   const journal: { entity: string; entity_id: string }[] = []
   try {
@@ -336,18 +366,17 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
       try {
         if (unchanged) {
           // Validate even a no-op through the actual Service/archival rules.
-          // Roll back its *private* savepoint so versions cannot advance.
+          // Roll back its savepoint so versions cannot advance.
           try { simulation.transaction(() => { apply(); throw noop })() } catch (error) { if (error !== noop) throw error }
           noOps.push({ kind: op.kind, id: op.id, expectedVersion: op.expectedVersion })
         } else {
           apply()
           journal.push({ entity: op.kind, entity_id: op.id })
           if (op.kind === 'transaction' && 'groupId' in op.target && op.target.groupId && op.target.type === 'transfer') {
-            for (const companion of before.state.transactions.filter(row => row.groupId === (op.target as LedgerExchangeTransaction).groupId
-              && row.type !== 'transfer' && row.deletedAt === null)) {
-              if (!equal(companion.note, op.expected.note ?? (op.target as LedgerExchangeTransaction).note))
-                journal.push({ entity: 'transaction', entity_id: companion.id })
-            }
+            const companion = companions.get(op.target.groupId)
+            invariant(companion)
+            if (!equal(companion.note, op.expected.note ?? op.target.note))
+              journal.push({ entity: 'transaction', entity_id: companion.id })
           }
         }
       } catch (error) {
@@ -366,7 +395,7 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
   const differenceStart = options.observe ? performance.now() : 0
   const differences: LedgerImportDifference[] = []
   let differenceBytes = 0
-  const allowedRaw = new Map<string, Map<string, Set<string>>>()
+  const allowedRaw = new Map<string, Map<string, Row>>()
   const affectedIds = new Set<string>()
   for (const kind of ['account', 'category', 'transaction'] as const) {
     const rows = kind === 'account' ? before.state.accounts : kind === 'category' ? before.state.categories : before.state.transactions
@@ -406,14 +435,20 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
       if (kind === 'transaction') affectedIds.add(row.id)
       const table = tableFor[kind]
       const permission = allowedRaw.get(table) ?? new Map()
-      permission.set(row.id, new Set([...mutable].map(field => rawColumns[field]).filter(Boolean)))
+      const raw: Row = {}
+      for (const field of mutable) {
+        const column = rawColumns[field]
+        invariant(column)
+        raw[column] = field === 'deductions' ? JSON.stringify(expected[field]) : b[field]
+      }
+      permission.set(row.id, raw)
       allowedRaw.set(table, permission)
     }
   }
   options.observe?.('differenceBuild', performance.now() - differenceStart)
   const rawAfter = measured(options.observe, 'rawVerify', () => {
-    const actual = authority(simulation)
-    verifyRawChanges(rawBefore, actual, allowedRaw, journal, before.state.revision)
+    const actual = measured(options.observe, 'rawAfter', () => authority(simulation, options.observe))
+    measured(options.observe, 'rawCompare', () => verifyRawChanges(rawBefore, actual, allowedRaw, journal, before.state.revision, options.observe))
     return actual
   })
   yield
@@ -430,7 +465,7 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
   const planStart = options.observe ? performance.now() : 0
   differences.sort((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id))
   noOps.sort((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id))
-  const changeSetFingerprint = fingerprint('nuvyn-ledger-changeset', input)
+  const changeSetFingerprint = fingerprint('nuvyn-ledger-changeset', input, options.observe)
   const executionOrder = operations.filter(op => effective.has(keyFor(op.kind, op.id))).map(({ kind, id, expectedVersion }) => ({ kind, id, expectedVersion }))
   const overview = {
     canContinue: differences.length > 0, accounts: differences.filter(row => row.kind === 'account').length,
@@ -445,7 +480,7 @@ function* executeImportSteps(simulation: DatabaseT, before: LedgerExchangeSnapsh
   }
   // Phase 3 binds every displayed semantic value, including reconciliation
   // and business asOf. The real server write timestamp is not in the plan.
-  const planFingerprint = fingerprint('nuvyn-ledger-import-plan-confirmed', unsigned)
+  const planFingerprint = fingerprint('nuvyn-ledger-import-plan-confirmed', unsigned, options.observe)
   const plan: LedgerImportPlan = { ...unsigned, planFingerprint }
   options.observe?.('planBuild', performance.now() - planStart)
   const json = measured(options.observe, 'planSerialize', () => JSON.stringify(plan))
@@ -469,7 +504,7 @@ export function createLedgerImportPlan(db: DatabaseT, changeSet: LedgerExchangeC
 export function executeLedgerImportInTransaction(db: DatabaseT, changeSet: LedgerExchangeChangeSet, asOf: number, writeTime: number, authorize: (snapshot: LedgerExchangeSnapshot, rawDigest: string) => void, observe?: PlanOptions['observe']) {
   invariant(db.inTransaction)
   const input = normalizeChanges(parseExchangeChangeSet(changeSet))
-  const before = checkedImportSnapshot(db, input, asOf)
+  const before = measured(observe, 'writeSnapshotRead', () => checkedImportSnapshot(db, input, asOf))
   const steps = executeImportSteps(db, before, input, asOf, writeTime, { observe }, authorize)
   try {
     while (true) {
@@ -491,7 +526,7 @@ export async function previewLedgerImport(db: DatabaseT, changeSet: LedgerExchan
   checkCancelled(signal)
   return withLedgerImportAdmission(() => runAdmittedLedgerPreview(db, changeSet, signal, options))
 }
-export async function runAdmittedLedgerPreview(db: DatabaseT, changeSet: LedgerExchangeChangeSet, signal: AbortSignal, options: Pick<PlanOptions, 'now' | 'observe'> = {}): Promise<CompletedPlan> {
+export async function runAdmittedLedgerPreview(db: DatabaseT, changeSet: LedgerExchangeChangeSet, signal: AbortSignal, options: Pick<PlanOptions, 'now' | 'observe' | 'beforeSerialize'> = {}): Promise<CompletedPlan> {
   checkCancelled(signal)
   const steps = planSteps(db, changeSet, { ...options, signal })
   try {
@@ -506,10 +541,11 @@ export async function runAdmittedLedgerPreview(db: DatabaseT, changeSet: LedgerE
   }
 }
 
-export function insertVerifiedImportReceipt(db: DatabaseT, receipt: import('./repository.js').LedgerIdempotencyRecord, before: Authority): void {
+export function insertVerifiedImportReceipt(db: DatabaseT, receipt: import('./repository.js').LedgerIdempotencyRecord, before: Authority, observe?: PlanOptions['observe']): void {
   invariant(db.inTransaction)
-  createLedgerRepository(db).insertIdempotencyRecord(receipt)
-  const after = authority(db)
+  measured(observe, 'receiptInsert', () => createLedgerRepository(db).insertIdempotencyRecord(receipt))
+  const after = measured(observe, 'receiptRead', () => authority(db, observe))
+  const start = observe ? performance.now() : 0
   const receipts = after.get('ledger_idempotency')!
   const captured = receipts.find(row => row.operation_scope === receipt.operationScope && row.idempotency_key === receipt.idempotencyKey)
   invariant(equal(captured, {
@@ -519,13 +555,6 @@ export function insertVerifiedImportReceipt(db: DatabaseT, receipt: import('./re
   }))
   after.set('ledger_idempotency', receipts.filter(row => row !== captured))
   invariant(equal([...before.keys()], [...after.keys()]))
-  for (const [table, rows] of before) {
-    const actual = after.get(table)!
-    invariant(rows.length === actual.length)
-    for (let i = 0; i < rows.length; i++) {
-      const a = rows[i]!, b = actual[i]!
-      invariant(equal(Object.keys(a), Object.keys(b)))
-      for (const key of Object.keys(a)) invariant(equal(a[key], b[key]))
-    }
-  }
+  for (const [table, rows] of before) verifyRows(rows, after.get(table)!)
+  observe?.('receiptCompare', performance.now() - start)
 }

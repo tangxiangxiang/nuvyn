@@ -1,7 +1,6 @@
 import { getDb } from '../../db.js'
-import { LedgerError, isLedgerError, ledgerValidationError } from '../errors.js'
+import { isLedgerError, ledgerValidationError } from '../errors.js'
 import { createLedgerAnalysisExportSnapshot } from '../analysisExport.js'
-import { previewLedgerImport, readLedgerImportChanges } from '../importPlanner.js'
 import { createLedgerExchangeSnapshot } from '../exchange.js'
 import type { LedgerReplayResult } from '../idempotency.js'
 import { createLedgerRepository } from '../repository.js'
@@ -29,15 +28,6 @@ export function ledgerAnalysisExportForRequest(): ReturnType<typeof createLedger
 
 export function ledgerExchangeExportForRequest(): ReturnType<typeof createLedgerExchangeSnapshot> {
   return createLedgerExchangeSnapshot(getDb())
-}
-
-export async function ledgerImportPreviewForRequest(request: Request): Promise<string> {
-  const changeSet = await readLedgerImportChanges(request)
-  const db = getDb()
-  const { json } = await previewLedgerImport(db, changeSet, request.signal)
-  if (getDb() !== db) throw new LedgerError('ledger-exchange-baseline-stale', 409, 'Ledger instance changed; export again and regenerate the change set')
-  // Return exactly the complete JSON already checked against previewBytes.
-  return json
 }
 
 export async function readLedgerJson(c: any): Promise<unknown> {

@@ -1275,6 +1275,32 @@ describe('Ledger query and projection API', () => {
     }
   })
 
+  it('withholds the private preview when the owner session is revoked after snapshot capture', async () => {
+    await initialize()
+    db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }))
+    const serialize = db.serialize.bind(db)
+    const capture = vi.spyOn(db, 'serialize').mockImplementationOnce(() => {
+      const image = serialize()
+      db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE id=?').run(Date.now(), auth.session.id)
+      return image
+    })
+    try {
+      const snapshot = await json(await authenticated('/api/ledger/exchange-export'))
+      const response = await authenticated('/api/ledger/exchange-preview', { method: 'POST', body: {
+        format: 'nuvyn-ledger-changeset', version: 1,
+        baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
+        changes: [], categoryMappings: [],
+      } })
+      expect(capture).toHaveBeenCalledOnce()
+      expect(response.status).toBe(409)
+      expect(await json(response)).toMatchObject({ code: 'ledger-exchange-instance-changed' })
+    } finally {
+      capture.mockRestore()
+      db.prepare('UPDATE auth_sessions SET revoked_at=NULL WHERE id=?').run(auth.session.id)
+      db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
+    }
+  })
+
   it('returns all 101 preview differences in a single response without server pagination', async () => {
     await initialize()
     db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }))

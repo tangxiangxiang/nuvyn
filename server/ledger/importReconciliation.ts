@@ -14,7 +14,7 @@ export function importPeriods(snapshot: LedgerExchangeSnapshot, ids: ReadonlySet
   const { settings, budget, transactions } = snapshot.state
   // The timezone and every occurredAt are immutable financial facts. Use a
   // request-local memo of the authoritative conversion, keyed by actual
-  // instant; before/after projections still read their own repository rows.
+  // instant. The before/after projections use separate validated snapshots.
   const civilDates = new Map<number, string>()
   const dateForInstant = (instant: number) => {
     const cached = civilDates.get(instant)
@@ -53,9 +53,12 @@ export function reconcileImport(db: Database, snapshot: LedgerExchangeSnapshot, 
   const { state } = snapshot
   if (state.settings.timezone !== periods.timezone) throw new Error('Ledger import reconciliation timezone changed')
   const repository = createLedgerRepository(db)
-  const rows = repository.listActiveTransactions()
-  const excluded = new Set(repository.listStatisticsExcludedTransactionIds())
-  const categories = new Map(repository.listCategories({ includeArchived: true }).map(row => [row.id, row]))
+  // Exchange contains every decoded atomic row in SQLite BINARY id order.
+  // Preserve listActiveTransactions' DESC tie order for checked additions.
+  const rows = state.transactions.filter(row => row.deletedAt === null).reverse()
+    .sort((a, b) => b.occurredAt - a.occurredAt || b.createdAt - a.createdAt)
+  const excluded = new Set(rows.filter(row => row.excludedFromStatistics).map(row => row.id))
+  const categories = new Map(state.categories.map(row => [row.id, row]))
   const accounts = new Map(state.accounts.map(row => [row.id, row]))
   const projected = projectLedgerStatistics(rows, excluded, categories)
   const categoryTotals = new Map<string, LedgerImportCategoryTotal>(state.categories.map(row =>

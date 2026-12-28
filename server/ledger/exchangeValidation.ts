@@ -76,7 +76,7 @@ export function exchangeLimit(field: string): never {
 /** A bounded lexical pass before the single native decoder. Decode keys with
  * the native string grammar, so escaped equivalents are duplicates as well.
  * No object is constructed by the scanner; reject unsafe keys at every depth. */
-export function parseExchangeJson(json: string): unknown {
+export function parseExchangeJson(json: string, options?: { changeSetBytes: number }): unknown {
   let at = 0
   const white = () => { while (at < json.length && /[ \t\r\n]/.test(json[at]!)) at++ }
   const stringToken = () => {
@@ -102,16 +102,23 @@ export function parseExchangeJson(json: string): unknown {
       if (json[at] === close) { at++; return }
       while (true) {
         white()
+        let limit: number | undefined
         if (c === '{') {
           assert(json[at] === '"', 'JSON key')
           const key = stringToken()
+          if (depth === 0 && key === 'changeSet') limit = options?.changeSetBytes
           assert(!keys.has(key), 'duplicate JSON key')
           assert(!['__proto__', 'constructor', 'prototype'].includes(key), 'unsafe JSON key')
           keys.add(key)
           white()
           assert(json[at++] === ':', 'JSON colon')
         }
+        if (limit !== undefined) white()
+        const start = at
         value(depth + 1)
+        // Count the actual nested JSON token, including its internal whitespace
+        // and escapes. Envelope headroom cannot enlarge the proposal.
+        if (limit !== undefined && Buffer.byteLength(json.slice(start, at)) > limit) exchangeLimit('bytes')
         white()
         if (json[at] === close) { at++; return }
         assert(json[at++] === ',', 'JSON separator')

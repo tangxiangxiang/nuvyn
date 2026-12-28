@@ -10,7 +10,7 @@ import { createLedgerProjections, projectLedgerBudgetExpense } from './projectio
 import { createLedgerService } from './service.js'
 import { parseAccountCreateRequest, parseCategoryCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from './validation.js'
 import {
-  assertLedgerExchangeBaseline, assertLedgerExchangeFinancialFactsUnchanged, createLedgerExchangeSnapshot,
+  assertLedgerExchangeBaseline, assertLedgerExchangeFinancialFactsUnchanged, canonicalExchangeJson, createLedgerExchangeSnapshot,
   ledgerExchangeFingerprint, parseLedgerExchangeChangeSetJson, parseLedgerExchangeSnapshotJson, serializeLedgerExchange,
   verifyLedgerExchangeSnapshot,
 } from './exchange.js'
@@ -18,7 +18,8 @@ import { LEDGER_IMPORT_LIMITS, parseExchangeChangeSet } from './exchangeValidati
 import type { LedgerAccountDto, LedgerCategoryDto, LedgerTransactionDto } from '../../shared/ledgerProtocol.js'
 import { createLedgerImportPlan, previewLedgerImport, readLedgerImportChanges, ledgerImportAuthorityDigest } from './importPlanner.js'
 import type { LedgerExchangeSnapshot, LedgerExchangeChangeSet } from '../../shared/ledgerExchange.js'
-import { applyLedgerImport, issueLedgerBackupProof, parseLedgerImportApply, readLedgerApply, type ApplyOptions } from './importApply.js'
+import { applyLedgerImport, issueLedgerBackupProof, LEDGER_APPLY_BYTES, LEDGER_IMPORT_CONFIRMATION_MS, parseLedgerImportApply, readLedgerApply, type ApplyOptions } from './importApply.js'
+import { LedgerError } from './errors.js'
 
 const NOW = Date.parse('2026-12-25T01:00:00.000Z')
 const PAIR = '11111111-1111-4111-8111-111111111111'
@@ -605,6 +606,14 @@ describe('Ledger transactional apply', () => {
   const owner = { user: 7, session: 9, generation: 'test-instance' }
   const backupId = '12345678-1234-4234-8234-123456789012'
   const signal = new AbortController().signal
+  function verifyCopy(db: Database.Database, saved: Buffer, now: number) {
+    const bytes = Buffer.from(saved)
+    bytes[18] = 1
+    bytes[19] = 1
+    const copy = new Database(bytes)
+    try { return issueLedgerBackupProof(db, copy, owner, backupId, now) }
+    finally { copy.close() }
+  }
   const edit = (row: LedgerTransactionDto, fields: Extract<LedgerExchangeChangeSet['changes'][number], {kind: 'transaction'}>['fields']) =>
     ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields } as const)
   function setup(customize?: (f: ReturnType<typeof populated>) => Pick<LedgerExchangeChangeSet, 'changes' | 'categoryMappings'>) {
@@ -620,18 +629,14 @@ describe('Ledger transactional apply', () => {
       categoryMappings: [], ...custom,
     }
     const plan = createLedgerImportPlan(f.database.db, changeSet, { now: () => NOW })
-    const bytes = f.database.db.serialize()
-    bytes[18] = 1; bytes[19] = 1
-    const copy = new Database(bytes)
-    let backup: ReturnType<typeof issueLedgerBackupProof>
-    try { backup = issueLedgerBackupProof(f.database.db, copy, owner, backupId, NOW) }
-    finally { copy.close() }
+    const saved = f.database.db.serialize()
+    const backup = verifyCopy(f.database.db, saved, NOW)
     const request = { changeSet, confirmed: true as const, confirmedChangeSetFingerprint: plan.changeSetFingerprint,
       confirmedPlanFingerprint: plan.planFingerprint, asOf: plan.asOf, backup }
     const options = { owner, signal, checkInstance: () => {}, now: () => NOW + 1000 }
     const apply = (value = request, key = 'apply-1', extra: Partial<ApplyOptions> = {}) =>
       applyLedgerImport(f.database.db, value, key, { ...options, ...extra })
-    return { f, snapshot, request, plan, apply, options }
+    return { f, snapshot, request, plan, apply, options, saved }
   }
 
   it('regenerates the shipped synthetic apply response', async () => {
@@ -647,11 +652,7 @@ describe('Ledger transactional apply', () => {
     expect(f.read()).toEqual(baseline)
     const changeSet = parseLedgerExchangeChangeSetJson(file('ledger-changeset-v1.json'))
     const plan = createLedgerImportPlan(f.database.db, changeSet, { now: () => NOW })
-    const bytes = f.database.db.serialize(); bytes[18] = 1; bytes[19] = 1
-    const copy = new Database(bytes)
-    let backup: ReturnType<typeof issueLedgerBackupProof>
-    try { backup = issueLedgerBackupProof(f.database.db, copy, owner, backupId, NOW) }
-    finally { copy.close() }
+    const backup = verifyCopy(f.database.db, f.database.db.serialize(), NOW)
     const result = await applyLedgerImport(f.database.db, { changeSet, confirmed: true,
       confirmedPlanFingerprint: plan.planFingerprint, confirmedChangeSetFingerprint: plan.changeSetFingerprint, asOf: plan.asOf, backup },
       'example-apply', { owner, signal, checkInstance() {}, now: () => NOW + 1000 })
@@ -674,6 +675,124 @@ describe('Ledger transactional apply', () => {
     await expect(apply({ ...request, confirmedPlanFingerprint: '0'.repeat(64) })).rejects.toMatchObject({ code: 'ledger-idempotency-conflict' })
     await expect(apply(request, 'different-key')).rejects.toMatchObject({ code: 'ledger-exchange-baseline-stale' })
     expect(f.database.db.serialize().equals(raw)).toBe(true)
+  })
+
+  it.each([
+    ['TTL', NOW, LEDGER_IMPORT_CONFIRMATION_MS],
+    ['budget rollover', Date.parse('2027-01-19T15:59:00Z'), 120_000],
+  ] as const)('requires fresh confirmation after %s and reuses the unexpired proof', async (_, start, advance) => {
+    const { f, request, apply, saved } = setup()
+    const db = f.database.db
+    const now = () => start + advance
+    const previous = createLedgerImportPlan(db, request.changeSet, { now: () => start })
+    const backup = verifyCopy(db, saved, start + 60_000)
+    const old = { ...request, backup, asOf: previous.asOf, confirmedPlanFingerprint: previous.planFingerprint }
+    await expect(apply(old, 'old', { now })).rejects.toMatchObject({ code: 'ledger-exchange-preview-expired' })
+    const { plan } = await previewLedgerImport(db, request.changeSet, signal, { now })
+    expect(plan.changeSetFingerprint).toBe(previous.changeSetFingerprint)
+    expect(plan.planFingerprint).not.toBe(previous.planFingerprint)
+    const refreshed = { ...old, asOf: plan.asOf }
+    await expect(apply(refreshed, 'unconfirmed', { now })).rejects.toMatchObject({ code: 'ledger-exchange-confirmation-mismatch' })
+    expect(db.serialize().equals(saved)).toBe(true)
+    const confirmed = { ...refreshed, confirmedPlanFingerprint: plan.planFingerprint }
+    const result = await apply(confirmed, 'refreshed', { now })
+    expect(result.backupId).toBe(backupId)
+    expect(await apply(confirmed, 'refreshed', { now: () => now() + 86400000 })).toEqual(result)
+  })
+
+  it('allows a saved backup to be verified again after proof expiration', async () => {
+    const { f, request, apply, saved } = setup()
+    const now = () => request.backup.expiresAt
+    const plan = createLedgerImportPlan(f.database.db, request.changeSet, { now })
+    const current = { ...request, asOf: plan.asOf, confirmedPlanFingerprint: plan.planFingerprint }
+    await expect(apply(current, 'expired', { now })).rejects.toMatchObject({ code: 'ledger-exchange-backup-stale' })
+    const backup = verifyCopy(f.database.db, saved, now())
+    expect(backup.proof).not.toBe(request.backup.proof)
+    expect((await apply({ ...current, backup }, 'renewed', { now })).status).toBe('applied')
+  })
+
+  it('rejects raw-only drift between simulation and live write and on re-verification', async () => {
+    const { f, snapshot, request, apply, saved } = setup()
+    const writer = f.database.openConnection()
+    await expect(apply(request, 'hidden', { async checkBeforeWrite() {
+      writer.prepare('UPDATE ledger_accounts SET card_number=? WHERE id=?').run('changed', f.bank.id)
+    } })).rejects.toMatchObject({ code: 'ledger-exchange-backup-stale' })
+    expect(f.read()).toEqual(snapshot)
+    expect(() => verifyCopy(f.database.db, saved, NOW)).toThrow(/does not match/)
+    expect(f.database.db.inTransaction).toBe(false)
+  })
+
+  it.each([
+    ['preview', 'ledger-exchange-preview-expired'], ['proof', 'ledger-exchange-backup-stale'],
+    ['session', 'ledger-exchange-instance-changed'],
+  ])('rolls back both writes and receipt if %s expires during receipt verification', async (kind, code) => {
+    const { f, request, apply, saved } = setup()
+    const asOf = kind === 'proof' ? NOW + 30_000 : NOW
+    const plan = createLedgerImportPlan(f.database.db, request.changeSet, { now: () => asOf })
+    const confirmed = { ...request, asOf: plan.asOf, confirmedPlanFingerprint: plan.planFingerprint,
+      backup: kind === 'preview' ? verifyCopy(f.database.db, saved, NOW + 30_000) : request.backup }
+    let verified = false
+    await expect(apply(confirmed, 'last-check', {
+      observe(stage) { if (stage === 'receiptCompare') verified = true },
+      now: () => verified && kind !== 'session' ? NOW + LEDGER_IMPORT_CONFIRMATION_MS : NOW + 60_000,
+      checkInstance() { if (verified && kind === 'session') throw new LedgerError('ledger-exchange-instance-changed', 409, 'revoked') },
+    })).rejects.toMatchObject({ code })
+    expect(verified).toBe(true)
+    expect(f.database.db.serialize().equals(saved)).toBe(true)
+    expect((await apply(request, 'last-check')).status).toBe('applied')
+  })
+
+  it.each([
+    ['equivalent deduction JSON', `AFTER UPDATE OF income_deductions_json ON ledger_transactions
+      WHEN substr(NEW.income_deductions_json,1,1)='[' BEGIN
+        UPDATE ledger_transactions SET income_deductions_json=' '||NEW.income_deductions_json WHERE id=NEW.id; END`],
+    ['receipt side effect', `AFTER INSERT ON ledger_idempotency BEGIN UPDATE ledger_accounts SET card_number='unexpected'; END`],
+    ['sequence drift', `AFTER INSERT ON ledger_idempotency BEGIN UPDATE sqlite_sequence SET seq=seq+1 WHERE name='ledger_ai_changes'; END`],
+  ])('detects %s without a main-schema change', async (_, trigger) => {
+    const { f, apply, saved } = setup()
+    f.database.db.exec('CREATE TEMP TRIGGER fault ' + trigger)
+    await expect(apply()).rejects.toMatchObject({ code: 'ledger-exchange-invariant' })
+    expect(f.database.db.serialize().equals(saved)).toBe(true)
+  })
+
+  it('refuses a well-shaped receipt that does not describe the confirmed plan', async () => {
+    const { f, apply } = setup()
+    await apply()
+    f.database.db.prepare("UPDATE ledger_idempotency SET response_body_json=json_set(response_body_json,'$.planFingerprint',?) WHERE idempotency_key='apply-1'")
+      .run('0'.repeat(64))
+    const digest = ledgerImportAuthorityDigest(f.database.db)
+    await expect(apply()).rejects.toMatchObject({ code: 'ledger-exchange-invariant' })
+    expect(ledgerImportAuthorityDigest(f.database.db)).toBe(digest)
+  })
+
+  it('closes every private clone before the final read, releases admission and skips work for replay', async () => {
+    const { f, request, apply, saved } = setup()
+    const close = vi.spyOn(Database.prototype, 'close')
+    try {
+      for (let i = 0; i < 3; i++) {
+        const abort = new AbortController()
+        await expect(apply(request, 'retry', { signal: abort.signal,
+          observe(stage) { if (stage === 'rawBefore') abort.abort() },
+        })).rejects.toMatchObject({ code: 'ledger-exchange-cancelled' })
+        await expect(apply({ ...request, confirmedPlanFingerprint: '0'.repeat(64) }, 'retry'))
+          .rejects.toMatchObject({ code: 'ledger-exchange-confirmation-mismatch' })
+        expect(close).toHaveBeenCalledTimes(2 * (i + 1))
+        expect(f.database.db.inTransaction).toBe(false)
+        expect(f.database.db.serialize().equals(saved)).toBe(true)
+      }
+      const stages: string[] = []
+      const observe = (stage: string) => {
+        stages.push(stage)
+        if (stage === 'finalSnapshotRead') expect(close).toHaveBeenCalledTimes(7)
+      }
+      const result = await apply(request, 'retry', { observe })
+      expect(stages.filter(s => ['snapshotRead', 'rawBefore', 'writeSnapshotRead', 'proofHmac', 'receiptCompare'].includes(s)))
+        .toEqual(['snapshotRead', 'rawBefore', 'writeSnapshotRead', 'rawBefore', 'proofHmac', 'receiptCompare'])
+      stages.length = 0
+      expect(await apply(request, 'retry', { observe })).toEqual(result)
+      expect(stages).toEqual([])
+      for (const clone of close.mock.contexts) expect(clone).toMatchObject({ open: false })
+    } finally { close.mockRestore() }
   })
 
   it('applies category renames, mappings, archived account text and no-op together', async () => {
@@ -850,6 +969,120 @@ describe('Ledger transactional apply', () => {
       expect(f.read().fingerprint).toBe(committed)
       expect(f.database.db.prepare("SELECT count(*) FROM ledger_idempotency WHERE operation_scope='POST:/api/ledger/exchange-apply'").pluck().get()).toBe(1)
     }
+  })
+
+  function bodyRequest(body: RequestInit['body'], length?: number) {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (length !== undefined) headers.set('Content-Length', String(length))
+    return new Request('http://localhost', { method: 'POST', body, headers, duplex: 'half' } as RequestInit)
+  }
+
+  it('previews and applies a full 2 MiB change set with UTF-8, escapes, deductions and 100 mappings', async () => {
+    const f = fixture()
+    const db = f.database.db
+    const account = f.account('测试')
+    const target = f.category('目标')
+    const sources = Array.from({ length: 100 }, (_, i) => f.category('来源' + i))
+    const income = f.category('收入', 'income')
+    db.transaction(() => {
+      for (let i = 0; i < 1000; i++) f.repository.insertTransaction({
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-' + String(i).padStart(12, '0'),
+        ...(i === 0 ? { type: 'income' as const, categoryId: income.id, deductions: [{ id: 'tax', name: '税', amountMinor: 100 }] }
+          : { type: 'expense' as const, categoryId: sources[i % 100].id }),
+        accountId: account.id, amountMinor: 250, occurredAt: NOW, location: '', payee: '', note: '',
+        version: 1, deletedAt: null, createdAt: NOW, updatedAt: NOW,
+      })
+    })()
+    const before = f.read()
+    const changes = before.state.transactions.map(row => ({
+      kind: 'transaction' as const, id: row.id, expectedVersion: row.version,
+      fields: { note: '行\n"\\', ...(row.type === 'income' ? { deductionNames: [{ id: 'tax', name: '个税' }] } : {}) },
+    }))
+    const proposal: LedgerExchangeChangeSet = {
+      format: 'nuvyn-ledger-changeset', version: 1, changes,
+      baseline: { sourceLedgerId: before.state.sourceLedgerId, fingerprint: before.fingerprint },
+      categoryMappings: sources.map(row => ({ fromCategoryId: row.id, toCategoryId: target.id })),
+    }
+    const limit = LEDGER_IMPORT_LIMITS.bytes
+    let remaining = limit - Buffer.byteLength(JSON.stringify(proposal))
+    for (const [i, row] of changes.entries()) {
+      const bytes = Math.floor(remaining / (changes.length - i))
+      row.fields.note += '中'.repeat(Math.floor(bytes / 3)) + 'X'.repeat(bytes % 3)
+      remaining -= bytes
+    }
+    const source = JSON.stringify(proposal)
+    expect(Buffer.byteLength(source)).toBe(2 * 1024 * 1024)
+    expect(Buffer.byteLength(canonicalExchangeJson(proposal))).toBe(limit)
+    const changeSet = await readLedgerImportChanges(bodyRequest(source, limit))
+    const now = () => NOW
+    const saved = db.serialize()
+    const { plan } = await previewLedgerImport(db, changeSet, signal, { now })
+    expect(plan.reconciliation.equal).toBe(true)
+    expect(db.serialize().equals(saved)).toBe(true)
+    const backup = verifyCopy(db, saved, NOW)
+    const input = { changeSet, confirmed: true, confirmedChangeSetFingerprint: plan.changeSetFingerprint,
+      confirmedPlanFingerprint: plan.planFingerprint, asOf: plan.asOf, backup }
+    const body = JSON.stringify(input)
+    expect(Buffer.byteLength(body)).toBe(limit + 420)
+    expect(LEDGER_APPLY_BYTES).toBe(limit + 423)
+    const tooLarge = { code: 'ledger-exchange-limit', status: 413, details: { field: 'bytes' } }
+    await expect(readLedgerImportChanges(bodyRequest(source + ' '))).rejects.toMatchObject(tooLarge)
+    // Fits the outer limit. Only whitespace *inside* the change set puts it over.
+    await expect(readLedgerApply(bodyRequest(body.replace('"changeSet":{', '"changeSet":{ ')))).rejects.toMatchObject(tooLarge)
+    const max = JSON.stringify({ ...input, backup: { ...backup, expiresAt: Number.MAX_SAFE_INTEGER } })
+    expect(Buffer.byteLength(max)).toBe(LEDGER_APPLY_BYTES)
+    expect((await readLedgerApply(bodyRequest(max))).backup.expiresAt).toBe(Number.MAX_SAFE_INTEGER)
+    const accepted = await readLedgerApply(bodyRequest(body + ' \r\n', LEDGER_APPLY_BYTES))
+    const result = await applyLedgerImport(db, accepted, 'capacity', { owner, signal, now, checkInstance() {} })
+    expect(result.changed).toMatchObject({ logicalTransactions: 1000, mappings: 100 })
+    expect(result.reconciliationPassed).toBe(true)
+    assertLedgerExchangeFinancialFactsUnchanged(before, f.read())
+    const oversized = JSON.parse(source.replace('中', '中X'))
+    expect(() => parseLedgerImportApply({ ...input, changeSet: oversized })).toThrow(/limit/)
+  })
+
+  it('rejects overlong headers and actual streamed overflow and cancels the reader', async () => {
+    const tooLarge = { status: 413, code: 'ledger-exchange-limit' }
+    await expect(readLedgerApply(bodyRequest('{}', LEDGER_APPLY_BYTES + 1))).rejects.toMatchObject(tooLarge)
+    const cancel = vi.fn()
+    const chunks = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(LEDGER_APPLY_BYTES)); c.enqueue(new Uint8Array(1)) }, cancel,
+    })
+    await expect(readLedgerApply(bodyRequest(chunks, 2))).rejects.toMatchObject(tooLarge)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('enforces envelope field limits, depth, safe keys, UTF-8 and exact integer grammar', async () => {
+    const { request } = setup()
+    const text = JSON.stringify(request)
+    for (const bad of [
+      text.replace(request.backup.proof, request.backup.proof + 'a'),
+      text.replace(backupId, backupId + '0'),
+      text.replace(request.confirmedPlanFingerprint, request.confirmedPlanFingerprint + '0'),
+      text.replace(request.asOf, request.asOf + 'Z'),
+      text.replace(String(request.backup.expiresAt), '9007199254740992'),
+      text.replace('"version":1', '"version":1.0'),
+      text.replace('"confirmed":', '"conf\\u0069rmed":true,"confirmed":'),
+      text.replace('"backup":{', '"backup":{"__proto__":0,'),
+      new Uint8Array([0xc3, 0x28]),
+    ]) await expect(readLedgerApply(bodyRequest(bad))).rejects.toMatchObject({ status: 400 })
+    await expect(readLedgerApply(bodyRequest('['.repeat(18) + ']'.repeat(18)))).rejects.toMatchObject({ status: 413, details: { field: 'depth' } })
+  })
+
+  it('rejects more than 10,000 retained transactions in both live preflight and backup verification', async () => {
+    const { f, request, apply, saved } = setup()
+    const db = f.database.db
+    const original = f.repository.getTransaction(f.expense.id)!
+    const count = f.read().state.transactions.length
+    db.transaction(() => {
+      for (let i = count; i <= LEDGER_IMPORT_LIMITS.transactions; i++)
+        f.repository.insertTransaction({ ...original, id: 'retained-' + i })
+    })()
+    const limit = { status: 413, details: { field: 'transactions' } }
+    await expect(apply(request)).rejects.toMatchObject(limit)
+    expect(() => verifyCopy(db, saved, NOW)).toThrow(expect.objectContaining(limit))
+    expect(() => verifyCopy(db, db.serialize(), NOW)).toThrow(expect.objectContaining(limit))
+    expect(db.inTransaction).toBe(false)
   })
 
   it('rejects unknown and duplicate request fields before execution', async () => {

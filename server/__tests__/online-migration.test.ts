@@ -354,7 +354,13 @@ describe('online migration API', () => {
     expect(createLedgerExchangeSnapshot(f.db).fingerprint).toBe(baseline.fingerprint)
     const verified = await verify(saved)
     expect(verified.status, await verified.clone().text()).toBe(200)
-    const proof = await verified.json()
+    const firstProof = await verified.json()
+    await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1', 'active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const reverified = await verify(await readFile(output))
+    expect(reverified.status, await reverified.clone().text()).toBe(200)
+    const proof = await reverified.json()
+    expect(proof.backupId).toBe(firstProof.backupId)
+    expect(proof.expiresAt).toBeGreaterThan(firstProof.expiresAt)
     const input = { changeSet, confirmed: true, confirmedChangeSetFingerprint: plan.changeSetFingerprint,
       confirmedPlanFingerprint: plan.planFingerprint, asOf: plan.asOf, backup: proof }
     expect((await apply(input, 'foreign-session', f.cookie(f.other))).status).toBe(409)

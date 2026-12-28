@@ -16,9 +16,8 @@ import { isPartialManifest, withVerifiedCandidate } from '../../migration/packag
 import { receivePackage, shortSecret } from '../../migration/setupPackage.js'
 import { MigrationError } from '../../migration/errors.js'
 import { applyLedgerImport, issueLedgerBackupProof, readLedgerApply } from '../importApply.js'
-import { withLedgerImportAdmission } from '../importPlanner.js'
+import { previewLedgerImport, readLedgerImportChanges, withLedgerImportAdmission } from '../importPlanner.js'
 import { LedgerError, isLedgerError, ledgerValidationError } from '../errors.js'
-import { LEDGER_IMPORT_LIMITS, exchangeLimit } from '../exchangeValidation.js'
 import { parseIdempotencyKey } from '../validation.js'
 import { stableSerializeLedgerJson } from '../idempotency.js'
 import { withLedgerErrors } from './shared.js'
@@ -43,7 +42,8 @@ export function createLedgerImportRoutes(deps = {
     if (!runtime || runtime.db !== db || !user || !session) throw instanceChanged()
     const owner = { user, session, generation: runtime.instanceGeneration }
     const check = () => {
-      if (!db.open || getAuthRuntime() !== runtime || deps.db() !== db || deps.vault() !== vault || deps.data() !== data) throw instanceChanged()
+      if (!db.open || getAuthRuntime() !== runtime || runtime.instanceGeneration !== owner.generation
+        || deps.db() !== db || deps.vault() !== vault || deps.data() !== data) throw instanceChanged()
       const lookup = findSessionById(runtime.db, session)
       if (lookup.status !== 'valid' || lookup.user?.id !== user) throw instanceChanged()
     }
@@ -54,6 +54,17 @@ export function createLedgerImportRoutes(deps = {
     }
     return { runtime, db, owner, check, checkPairing, vault, data }
   }
+
+  routes.post('/exchange-preview', c => withLedgerErrors(c, async () => {
+    const state = context(c.get('authUser')?.id, c.get('authSessionId'))
+    const request = c.req.raw
+    const changeSet = await readLedgerImportChanges(request)
+    state.check()
+    const { json } = await previewLedgerImport(state.db, changeSet, request.signal)
+    state.check()
+    // Send exactly the complete JSON already checked against previewBytes.
+    return c.body(json, 200, { 'Content-Type': 'application/json; charset=UTF-8' })
+  }))
 
   routes.post('/exchange-backup-verify', c => withLedgerErrors(c, async () => {
     const state = context(c.get('authUser')?.id, c.get('authSessionId'))
@@ -76,6 +87,7 @@ export function createLedgerImportRoutes(deps = {
       let password: Buffer | undefined
       let verifying = false
       let workspace: Awaited<ReturnType<typeof acquireOnlineWorkspace>> | undefined
+      let proof: ReturnType<typeof issueLedgerBackupProof>
       try {
         await state.checkPairing()
         const ownerPassword = shortSecret(request.headers, 'x-nuvyn-owner-password', 1024)
@@ -90,25 +102,16 @@ export function createLedgerImportRoutes(deps = {
         await requireCapacity(workspace.job, 3 * size + 32 * 1024 ** 2)
         const filename = await receivePackage(request, workspace.job, size, signal)
         verifying = true
-        const proof = await withVerifiedCandidate(filename, workspace.job, password, signal, async (root, manifest) => {
+        proof = await withVerifiedCandidate(filename, workspace.job, password, signal, async (root, manifest) => {
           if (isPartialManifest(manifest)) throw new LedgerError('ledger-exchange-backup-invalid', 409, 'A complete instance backup is required')
           await state.checkPairing()
           signal.throwIfAborted()
           const candidate = new Database(path.join(root, 'data', DB_NAME), { readonly: true, fileMustExist: true })
           try {
             candidate.pragma('trusted_schema = OFF')
-            for (const db of [candidate, state.db]) {
-              if (Number(db.pragma('page_count', { simple: true })) * Number(db.pragma('page_size', { simple: true })) > LEDGER_IMPORT_LIMITS.databaseBytes) exchangeLimit('databaseBytes')
-              if (Number(db.prepare('SELECT count(*) FROM ledger_transactions').pluck().get()) > LEDGER_IMPORT_LIMITS.transactions) exchangeLimit('transactions')
-            }
             return issueLedgerBackupProof(state.db, candidate, state.owner, manifest.packageId)
           } finally { candidate.close() }
         })
-        state.check()
-        signal.throwIfAborted()
-        // Clean authenticated staging before returning the proof.
-        await workspace.clean()
-        return c.json(proof)
       } catch (error) {
         if (isLedgerError(error)) throw error
         if (error instanceof AuthServiceError) {
@@ -126,6 +129,10 @@ export function createLedgerImportRoutes(deps = {
         password?.fill(0)
         try { await workspace?.clean() } finally { await workspace?.release() }
       }
+      // Cleanup is asynchronous too. Never publish after losing the session.
+      state.check()
+      if (signal.aborted) throw new LedgerError('ledger-exchange-cancelled', 409, 'Backup verification cancelled')
+      return c.json(proof)
     })
   }))
   routes.post('/exchange-apply', c => withLedgerErrors(c, async () => {

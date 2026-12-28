@@ -3,10 +3,11 @@
  * Never uses the configured Nuvyn data path. No production database or NAS.
  */
 import Database from 'better-sqlite3'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tmpdir, freemem } from 'node:os'
+import { tmpdir, freemem, totalmem } from 'node:os'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { applyMigrations } from '../server/db.js'
@@ -30,7 +31,14 @@ if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(edits) || rows < edits 
   || rows > LEDGER_IMPORT_LIMITS.transactions || edits > LEDGER_IMPORT_LIMITS.expandedChanges
   || ![0, 128].includes(targetMiB) || !['direct', 'mapping'].includes(mode) || mode === 'mapping' && rows !== edits) throw new Error('Invalid synthetic benchmark dimensions')
 const MiB = 1024 * 1024
-if (freemem() < (targetMiB * 5 + 1024) * MiB) throw new Error('Insufficient free memory for synthetic benchmark')
+const required = (targetMiB * 5 + 1024) * MiB
+if (freemem() < required) {
+  // Darwin's free-page count excludes reclaimable memory. Require double
+  // the reserve using the system pressure estimate, or fail closed.
+  const report = process.platform === 'darwin' ? execFileSync('/usr/bin/memory_pressure', ['-Q'], { encoding: 'utf8' }) : ''
+  const percent = Number(/System-wide memory free percentage: (\d+)%/.exec(report)?.[1])
+  if (!(percent <= 100 && totalmem() * percent / 100 >= 2 * required)) throw new Error('Insufficient free memory for synthetic benchmark')
+}
 const root = await mkdtemp(join(tmpdir(), 'nuvyn-apply-bench-'))
 const vault = join(root, 'vault'), data = join(root, 'data'), work = join(root, 'work'), output = join(root, 'output'), saved = join(output, 'saved.nuvyn')
 await Promise.all([vault, data, work, output].map(dir => mkdir(dir, { mode: 0o700 })))
@@ -109,12 +117,14 @@ try {
   const delay = monitorEventLoopDelay({ resolution: 10 }); delay.enable()
   await sleep(30); delay.reset()
   const start = performance.now()
-  const firstPlan = await previewLedgerImport(db, changeSet, signal)
+  const { changeSetFingerprint, planFingerprint, asOf } = (await previewLedgerImport(db, changeSet, signal)).plan
   const previewMs = performance.now() - start
+  memoryStages.previewDone = memory()
   const backupStart = performance.now()
   await exportCapturedPackage({ workspace: work, output: saved, password, signal }, source,
     job => captureLiveSnapshot(source, db, job, signal, () => {}, () => {}))
   const backupMs = performance.now() - backupStart
+  memoryStages.backupDone = memory()
   const verifyStart = performance.now()
   const backup = await withVerifiedCandidate(saved, work, password, signal, async (candidateRoot, manifest) => {
     if (isPartialManifest(manifest)) throw new Error('Unexpected partial benchmark backup')
@@ -123,6 +133,7 @@ try {
     finally { candidate.close() }
   })
   const verifyMs = performance.now() - verifyStart
+  memoryStages.verifyDone = memory()
   const applyStart = performance.now()
   let lockProbe: { readMs: number; writeMs: number; readerSawCommittedBaseline: boolean; writerBusy: boolean } | undefined
   const probeRow = baseline.state.transactions[0]!
@@ -138,17 +149,21 @@ try {
     try { probe.exec('BEGIN IMMEDIATE'); probe.exec('ROLLBACK') }
     catch (error) { busy = (error as { code?: string }).code === 'SQLITE_BUSY' }
     const writeMs = performance.now() - writeAt
-    const readerSawCommittedBaseline = visible.version === probeRow.version && visible.payee === ('payee' in probeRow ? probeRow.payee : undefined)
+    const readerSawCommittedBaseline = visible.version === probeRow.version && probeRow.type === 'expense'
+      && visible.payee === probeRow.payee && visible.category_id === probeRow.categoryId
     lockProbe = { readMs: round(readMs), writeMs: round(writeMs), readerSawCommittedBaseline, writerBusy: busy }
     if (!busy || !readerSawCommittedBaseline) throw new Error('Unexpected WAL isolation or writer lock')
   }
   const result = await (async () => {
-    try { return await applyLedgerImport(db, {
-    changeSet, confirmed: true, confirmedChangeSetFingerprint: firstPlan.plan.changeSetFingerprint,
-    confirmedPlanFingerprint: firstPlan.plan.planFingerprint, asOf: firstPlan.plan.asOf, backup,
-  }, 'benchmark-apply', { owner, signal, checkInstance: () => {}, observe: applyObserve }) } finally { probe.close() }
+    try {
+      return await applyLedgerImport(db, {
+        changeSet, confirmed: true, confirmedChangeSetFingerprint: changeSetFingerprint,
+        confirmedPlanFingerprint: planFingerprint, asOf, backup,
+      }, 'benchmark-apply', { owner, signal, checkInstance: () => {}, observe: applyObserve })
+    } finally { probe.close() }
   })()
   const applyMs = performance.now() - applyStart
+  if (!lockProbe) throw new Error('Missing transaction isolation probe')
   const after = createLedgerExchangeSnapshot(db)
   assertLedgerExchangeFinancialFactsUnchanged(baseline, after)
   if (result.changed.logicalTransactions !== edits || result.resultFingerprint !== after.fingerprint) throw new Error('Benchmark actual apply mismatch')
