@@ -888,13 +888,30 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
       expect(made.status()).toBe(201)
       projectIds.push((await made.json()).project.id)
     }
+    // The application shard shares a server with other specs. Seed a prior
+    // visit and compare the complete Recent response before and after API-only
+    // fixture creation, rather than assuming that no visits already exist.
+    const priorSource = 'inbox/home-prior-visit-' + randomUUID()
+    const priorNote = await request.post('/api/posts', { data: { path: priorSource, title: 'Prior visit' } })
+    expect(priorNote.status(), await priorNote.text()).toBe(201)
+    notePaths.push(priorSource)
+    const priorDetail = await request.get('/api/posts/' + priorSource)
+    expect(priorDetail.ok()).toBe(true)
+    const priorId = (await priorDetail.json()).metadata.id
+    const priorVisit = await request.post('/api/home/recent/notes/' + priorId)
+    expect(priorVisit.status(), await priorVisit.text()).toBe(204)
+    const initialRecentResponse = await request.get('/api/home/recent')
+    expect(initialRecentResponse.ok()).toBe(true)
+    const initialRecent = await initialRecentResponse.json()
+    expect(initialRecent.items).toContainEqual(expect.objectContaining({ kind: 'note', id: priorId }))
+
     const source = 'inbox/home-reading-' + randomUUID().slice(0, 6)
     const { documentId } = await createDoc(request, source, '# Reading notes\n', notePaths)
     expect((await request.get('/api/posts/' + source)).ok()).toBe(true)
     const board = await request.post('/api/board', { data: { title: '产品草图', folderId: null } })
     expect(board.status()).toBe(201)
     boardId = (await board.json()).metadata.id
-    expect(await (await request.get('/api/home/recent')).json()).toEqual({ items: [] })
+    expect(await (await request.get('/api/home/recent')).json()).toEqual(initialRecent)
     const recorded = page.waitForResponse(response => response.url().endsWith('/api/home/recent/notes/' + documentId))
     await page.goto('/note/' + documentId)
     expect((await recorded).status()).toBe(204)
