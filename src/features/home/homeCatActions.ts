@@ -1,5 +1,5 @@
 import {
-  chooseCatAction, chooseCatTarget, chooseYarnAction, chooseYarnFollowup, planChase, planStride, planYarnPose, randomBetween,
+  chooseCatAction, chooseCatTarget, chooseYarnAction, chooseYarnFollowup, chooseYarnOpening, planChase, planStride, planYarnApproach, randomBetween,
   yarnAnchor, type CatAction, type CatAttention, type CatInteraction, type YarnAction, type YarnPose,
 } from './homeCatBehavior'
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
@@ -11,13 +11,11 @@ const chaseCatchDuration = 120
 /** Leave the ball where it is. If a pose cannot reach it, don't pull it
  * across the floor to make the pose fit. */
 async function approachYarn(scene: CatMotion, pose: YarnPose, signal: AbortSignal) {
-  const { x, y } = yarnAnchor(pose)
-  const plan = planYarnPose(scene.ball, scene.x, 96, scene.limit, x)
-  if (Math.abs(plan.target + plan.anchor - scene.ball) > 1) return false
-  if (pose === 'sleep' && Math.abs(plan.target - scene.x) > 28) return false
+  const { y } = yarnAnchor(pose)
+  const plan = planYarnApproach(scene.ball, scene.x, scene.limit, pose)
+  if (!plan) return false
   // Start the toss with the ball at the forepaws. Roll onto the back under it.
-  const approach = pose === 'yarn-roll' ? plan.target - plan.direction * (66 - x) : plan.target
-  if (approach < 0 || approach > scene.limit) return false
+  const { approach } = plan
   const distance = Math.abs(approach - scene.x)
   // A small adjustment at the paws shouldn't trigger a walk and two turns.
   if (distance >= 12) await scene.travel(approach, distance > 125, signal)
@@ -37,7 +35,7 @@ async function approachYarn(scene: CatMotion, pose: YarnPose, signal: AbortSigna
 
 async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal) {
   const contactPose: YarnPose = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
-  if (!(await approachYarn(scene, contactPose, signal))) return
+  if (!(await approachYarn(scene, contactPose, signal))) return false
   signal.throwIfAborted()
   const available = scene.direction === 1 ? scene.limit - scene.x : scene.x
   const distance = scene.direction * Math.min(available, kind === 'tap' ? 32 : 86)
@@ -78,6 +76,7 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
   } else if ((kind === 'tap' || kind === 'chase') && available >= 8) {
     await scene.roll(distance, 660, signal)
   }
+  return true
 }
 
 export async function live(scene: CatMotion, signal: AbortSignal) {
@@ -205,12 +204,13 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
     await pause(780, signal)
     return
   }
-  await playYarn(scene, 'chase', signal)
+  const opening = chooseYarnOpening(scene.ball, scene.x, scene.limit)
+  const played = opening && await playYarn(scene, opening, signal)
   signal.throwIfAborted()
   scene.pose('crouch')
   await pause(randomBetween(350, 650), signal)
   signal.throwIfAborted()
-  const followup = chooseYarnFollowup()
+  const followup = played && opening === 'chase' ? chooseYarnFollowup() : undefined
   if (followup) {
     await playYarn(scene, followup, signal)
     signal.throwIfAborted()

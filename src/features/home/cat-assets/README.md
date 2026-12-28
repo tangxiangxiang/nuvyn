@@ -191,3 +191,13 @@ full turn without moving the actor's track. A cooldown prevents repeated
 interruptions. The pointer is observed only in the Home cat lane, not with
 a global listener. Touch, reduced motion, direct manipulation, feeding,
 yarn play, sleeping, and locomotion are not interrupted by mouse attention.
+
+### Direct play opening
+
+Clicking a nearby ball now chooses from reachable chase, tap, roll/toss,
+or carry poses instead of always beginning with a chase. Distant balls
+still invite a chase; lanes without enough travel room use a quiet action.
+The toss approach uses the existing paw anchor before rolling onto the back
+and checks both contact and final pose against the lane. A quiet play action
+ends naturally; only a successful chase may receive the existing optional
+single follow-up. No new assets or effects are involved.

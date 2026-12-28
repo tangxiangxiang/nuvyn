@@ -85,15 +85,55 @@ export function chooseYarnFollowup(random = Math.random): Exclude<YarnAction, 'c
   return roll < .55 ? undefined : roll < .78 ? 'tap' : roll < .91 ? 'roll' : 'carry'
 }
 
-export function planYarnPose(ballCenter: number, actor: number, actorWidth: number, actorLimit: number, bakedX: number) {
+export function planYarnPose(ballCenter: number, actor: number, actorWidth: number, actorLimit: number, bakedX: number, approachX = bakedX) {
   function choice(direction: CatDirection) {
     const anchor = direction === 1 ? bakedX : actorWidth - bakedX
+    const approachAnchor = direction === 1 ? approachX : actorWidth - approachX
     const target = clampCatPosition(ballCenter - anchor, actorLimit)
-    return { direction, target, anchor, score: Math.abs(target + anchor - ballCenter) * 8 + Math.abs(target - actor) }
+    const approach = clampCatPosition(ballCenter - approachAnchor, actorLimit)
+    return { direction, target, anchor, approach,
+      error: Math.max(Math.abs(target + anchor - ballCenter), Math.abs(approach + approachAnchor - ballCenter)) }
   }
   const right = choice(1)
   const left = choice(-1)
-  return right.score <= left.score ? right : left
+  // A valid contact is always preferable to a closer but unreachable pose.
+  // For a toss, compare the initial paw contact, not the final belly-up pose.
+  if (right.error > 1 || left.error > 1) {
+    if (Math.abs(right.error - left.error) > 1e-6) return right.error < left.error ? right : left
+  }
+  return Math.abs(right.approach - actor) <= Math.abs(left.approach - actor) ? right : left
+}
+
+export function planYarnApproach(ball: number, actor: number, limit: number, pose: YarnPose) {
+  const { x } = yarnAnchor(pose)
+  const approachX = pose === 'yarn-roll' ? yarnAnchor('yarn-tap').x : x
+  const plan = planYarnPose(ball, actor, 96, limit, x, approachX)
+  if (plan.error > 1 || (pose === 'sleep' && Math.abs(plan.target - actor) > 28)) return
+  return plan
+}
+
+/** A distant toy invites a chase; a toy already at the paws can also be
+ * gently batted, tossed, or carried. Only select poses that can actually
+ * make contact within the lane, and keep a chase eligible for nearby toys. */
+export function chooseYarnOpening(ball: number, actor: number, limit: number, random = Math.random): YarnAction | undefined {
+  const tap = planYarnApproach(ball, actor, limit, 'yarn-tap')
+  const chase = tap && Math.max(tap.target, limit - tap.target) >= 24
+  if (tap && Math.abs(tap.approach - actor) > 28) return chase ? 'chase' : 'tap'
+
+  const choices = ([['chase', 28], ['tap', 27], ['roll', 28], ['carry', 17]] as const).filter(([kind]) => {
+    const plan = kind === 'chase' || kind === 'tap' ? tap
+      : planYarnApproach(ball, actor, limit, `yarn-${kind}`)
+    if (!plan || Math.abs(plan.approach - actor) > 28) return false
+    if (kind === 'chase') return chase
+    if (kind === 'carry') return (plan.direction === 1 ? limit - plan.target : plan.target) >= 8
+    return true
+  })
+  let roll = random() * choices.reduce((sum, [, weight]) => sum + weight, 0)
+  for (const [kind, weight] of choices) {
+    roll -= weight
+    if (roll < 0) return kind
+  }
+  return tap ? 'tap' : undefined
 }
 
 /** Project a held dish onto a reachable mouth anchor. On very narrow lanes

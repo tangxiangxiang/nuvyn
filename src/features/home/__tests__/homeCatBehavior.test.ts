@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import frames from '../cat-assets/frames.json'
 import {
-  chooseCatAction, chooseCatAttention, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planBowlServing, planChase, planYarnPose,
+  chooseCatAction, chooseCatAttention, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, chooseYarnOpening, planBowlServing, planChase, planYarnPose, planYarnApproach,
   planStride, spriteFor, yarnAnchor, type CatPose, type YarnPose,
 } from '../homeCatBehavior'
 
@@ -178,6 +178,49 @@ describe('Home cat behavior', () => {
       }
     }
     expect(planChase(12, 23, 1, 78)).toBeUndefined()
+  })
+
+  it('varies nearby direct play but chases a distant ball regardless of the random choice', () => {
+    const seeds = [.1, .45, .72, .95]
+    expect(seeds.map(seed => chooseYarnOpening(82.34, 0, 344, () => seed)))
+      .toEqual(['chase', 'tap', 'roll', 'carry'])
+    expect(seeds.map(seed => chooseYarnOpening(300, 0, 344, () => seed)))
+      .toEqual(['chase', 'chase', 'chase', 'chase'])
+    expect(seeds.map(seed => chooseYarnOpening(440 - 82.34, 344, 344, () => seed)))
+      .toEqual(['chase', 'tap', 'roll', 'carry'])
+  })
+
+  it('rejects impossible contacts and quiets play when there is not enough space for a chase', () => {
+    const seeds = [.1, .45, .72, .95]
+    for (const limit of [20, 23]) {
+      for (const seed of seeds) {
+        const opening = chooseYarnOpening(66.31, 0, limit, () => seed)
+        if (!opening) throw new Error('A reachable quiet action must be available')
+        expect(opening).not.toBe('chase')
+        const plan = planYarnApproach(66.31, 0, limit, `yarn-${opening}`)!
+        expect(plan.target).toBeGreaterThanOrEqual(0)
+        expect(plan.target).toBeLessThanOrEqual(limit)
+        expect(plan.error).toBeLessThanOrEqual(1)
+      }
+    }
+    expect(chooseYarnOpening(3, 0, 344, () => .7)).toBeUndefined()
+    expect(planYarnApproach(300, 0, 344, 'sleep')).toBeUndefined()
+  })
+
+  it('starts a toss at the actual nearest reachable forepaw, not the final belly-up location', () => {
+    const ball = 82.34
+    const plan = planYarnApproach(ball, 0, 344, 'yarn-roll')!
+    expect(plan.direction).toBe(1)
+    expect(plan.approach).toBeCloseTo(ball - yarnAnchor('yarn-tap').x)
+    expect(plan.target).toBeCloseTo(ball - yarnAnchor('yarn-roll').x)
+    const mirrored = planYarnApproach(440 - ball, 344, 344, 'yarn-roll')!
+    expect(mirrored.direction).toBe(-1)
+    expect(mirrored.approach).toBeCloseTo(344 - plan.approach)
+    expect(mirrored.target).toBeCloseTo(344 - plan.target)
+    // A slightly closer but clipped anchor must not win over exact contact.
+    const edge = planYarnPose(39, 0, 96, 344, 66.31)
+    expect(edge.direction).toBe(-1)
+    expect(edge.target + edge.anchor).toBeCloseTo(39)
   })
 
   it('finishes a direct chase or follows with one different action, never another chase', () => {

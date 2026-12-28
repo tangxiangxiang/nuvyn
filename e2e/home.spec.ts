@@ -1251,6 +1251,51 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
   await expect(scene).toHaveAttribute('data-test-catch-count', '1')
 })
 
+for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as const) {
+  test(`Home cat starts nearby play with ${kind} instead of a mandatory chase`, async ({ page }) => {
+    // Keep the initial autonomous idle deterministic, then choose the
+    // requested opening only after the real page has mounted.
+    await page.addInitScript(() => { Math.random = () => .1 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/')
+    const stage = page.locator('.home-cat')
+    const yarn = stage.locator('.cat-ball-track')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    const initialBall = (await yarn.boundingBox())!
+    await stage.evaluate((el, seed) => {
+      Math.random = () => seed
+      const poses: string[] = []
+      const observer = new MutationObserver(() => {
+        const pose = el.getAttribute('data-pose')!
+        if (poses.at(-1) !== pose) poses.push(pose)
+        if (pose.startsWith('yarn-')) {
+          el.setAttribute('data-test-opening', JSON.stringify({
+            pose, embedded: el.getAttribute('data-embedded-yarn'),
+            visibility: getComputedStyle(el.querySelector('.cat-ball')!).visibility,
+          }))
+        }
+        if (pose === 'idle' && poses.length > 1) {
+          el.setAttribute('data-test-play-poses', JSON.stringify(poses))
+          observer.disconnect()
+        }
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    }, seed)
+    await stage.getByRole('button', { name: /^毛线球：/ }).click()
+    await expect(stage).toHaveAttribute('data-test-opening', new RegExp(`yarn-${kind}`))
+    expect(JSON.parse((await stage.getAttribute('data-test-opening'))!))
+      .toEqual({ pose: `yarn-${kind}`, embedded: 'true', visibility: 'hidden' })
+    await expect(stage).toHaveAttribute('data-test-play-poses', /idle/)
+    const poses = JSON.parse((await stage.getAttribute('data-test-play-poses'))!) as string[]
+    expect(poses.filter(pose => pose.startsWith('yarn-'))).toEqual([`yarn-${kind}`])
+    expect(poses).not.toContain('run')
+    expect(poses).not.toContain('sprint')
+    await expect(stage).not.toHaveAttribute('data-embedded-yarn')
+    await expect(stage.locator('.cat-ball')).toBeVisible()
+    expect((await yarn.boundingBox())!.y).toBeCloseTo(initialBall.y, 0)
+  })
+}
+
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
