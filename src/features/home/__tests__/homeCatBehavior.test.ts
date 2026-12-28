@@ -23,7 +23,7 @@ describe('Home cat behavior', () => {
 
   it('maps every pose and both recovery frames to distinct occupied atlas slots', () => {
     const yarnPoses: YarnPose[] = ['sleep', 'yarn-chase', 'yarn-tap', 'yarn-roll', 'yarn-tangled', 'yarn-carry']
-    const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'turn', 'crouch', 'stretch',
+    const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'sprint', 'turn', 'crouch', 'stretch',
       'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', ...yarnPoses, ...dailyPoses]
     const used = new Set()
     for (const pose of poses) {
@@ -58,6 +58,17 @@ describe('Home cat behavior', () => {
         expect(cycles).toBeCloseTo(Math.round(cycles))
       }
     }
+  })
+
+  it('uses a faster sprint only for long running travel, not ordinary steps', () => {
+    expect(planStride(129, true).gait).toBe('run')
+    expect(planStride(-130, true).gait).toBe('sprint')
+    expect(planStride(180, false).gait).toBe('walk')
+    const sprint = planStride(180, true)
+    expect(sprint.duration).toBeLessThan(1000)
+    expect(sprint.step).toBeGreaterThanOrEqual(16 * 1000 / 60)
+    expect(sprint.duration / sprint.step).toBeCloseTo(Math.round(sprint.duration / sprint.step))
+    expect(spriteFor('sprint')).toEqual(spriteFor('run')) // loaded-strip fallback
   })
 
   it('turns inward at either edge and limits any one move', () => {

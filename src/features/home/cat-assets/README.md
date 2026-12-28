@@ -48,6 +48,17 @@ Rebuild `run.png` with
 checks the source SHA-256, uses one scale and ground line for the entire
 stride, and starts and ends on contact frames to match the idle pose.
 The animation loops once per stride and travel uses the same cadence.
+Fast running uses the owner's 2048×256 transparent sheet
+`Gemini_Generated_Image_238992a103bf4869.png` (SHA-256
+`7310f543da721acfb0573da0cfac6df7afaf00297cfa6650ffcb3da6dfe753d5`).
+The cats occupy only about 60–67px of each 128×256 cell; scaling the padded
+canvas to the display slot would shrink the visible actor. The same run-strip
+script recognizes the source and packs `sprint.webp` using a common crop, 1.2×
+scale, centered body anchor and ground line. Head/eye height stays comparable
+to the existing idle art; the extended fast-running body is naturally wider.
+The first and last frames use adjacent grounded poses. Moves of at least
+130px that already request running use the faster stride; ordinary short
+runs and chases retain the original run. Both complete whole 16-frame strides.
 The fallback walk and run alternate the original poses with short,
 offline lower-leg recovery variants while the strips load.
 The 96×48 CSS pixel slots include transparent margins. Local CSS layers reuse

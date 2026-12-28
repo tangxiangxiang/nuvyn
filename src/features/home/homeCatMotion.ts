@@ -121,10 +121,10 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     place(el, target)
   }
 
-  function strideDuration(distance: number, run: boolean) {
+  function strideTiming(distance: number, run: boolean) {
     const stride = planStride(distance, run)
     stage.style.setProperty('--cat-period', stride.step + 'ms')
-    return stride.duration
+    return stride
   }
 
   async function travel(to: number, run: boolean, signal: AbortSignal) {
@@ -136,8 +136,9 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     }
     await face(distance < 0 ? -1 : 1, signal)
     signal.throwIfAborted()
-    pose(run ? 'run' : 'walk')
-    await move(cat, to, strideDuration(distance, run), signal,
+    const stride = strideTiming(distance, run)
+    pose(stride.gait)
+    await move(cat, to, stride.duration, signal,
       run ? 'linear' : 'cubic-bezier(.2,.15,.8,.88)')
     signal.throwIfAborted()
   }
@@ -203,7 +204,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     },
     hideBowl: () => { delete stage.dataset.bowl; delete stage.dataset.food },
     carry: (distance: number, signal: AbortSignal) =>
-      move(cat, offset(cat) + distance, strideDuration(distance, false), signal, 'cubic-bezier(.2,.15,.8,.88)'),
+      move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),
     lift: (y: number, signal: AbortSignal) => liftYarn([0, y - (ground - yarnRadius)], 260, signal, 'ease-out'),
     drop: (dy: number, signal: AbortSignal) => liftYarn([dy, dy * .75, 0, dy * .14, 0], 310, signal, 'linear'),

@@ -6,6 +6,7 @@ import { BallFootball, Fish, HandMove, Paw } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import walkUrl from './cat-assets/walk-smooth.webp'
 import runUrl from './cat-assets/run.png'
+import sprintUrl from './cat-assets/sprint.webp'
 import feedUrl from './cat-assets/feed.png'
 import turnUrl from './cat-assets/turn.webp'
 import yarnUrl from './cat-assets/yarn.webp'
@@ -19,6 +20,7 @@ const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
 const walkReady = ref(false)
 const runReady = ref(false)
+const sprintReady = ref(false)
 const feedReady = ref(false)
 const turnReady = ref(false)
 const yarn = ref<HTMLElement | null>(null)
@@ -269,7 +271,7 @@ onBeforeUnmount(() => {
       :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms' }"
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
-        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'turn-ready': turnReady }" aria-hidden="true">
+        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady }" aria-hidden="true">
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
           <div class="cat-walk">
@@ -277,6 +279,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="cat-run">
             <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
+          </div>
+          <div class="cat-sprint">
+            <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
           </div>
           <div class="cat-turn-frames">
             <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
@@ -400,10 +405,12 @@ onBeforeUnmount(() => {
 @keyframes cat-walk-start { from { transform: translateX(0); } to { transform: translateX(calc(-100% / 3)); } }
 @keyframes cat-walk-loop { from { transform: translateX(calc(-100% / 3)); } to { transform: translateX(-100%); } }
 
-.cat-run { display: none; position: absolute; inset: 0; overflow: hidden; }
+.cat-run, .cat-sprint { display: none; position: absolute; inset: 0; overflow: hidden; }
 .home-cat[data-pose='run'] .run-ready :is(.cat-sprite, .cat-detail) { display: none; }
 .home-cat[data-pose='run'] .run-ready .cat-run { display: block; }
-.cat-run img {
+.home-cat[data-pose='sprint'] .sprint-ready :is(.cat-sprite, .cat-detail) { display: none; }
+.home-cat[data-pose='sprint'] .sprint-ready .cat-sprint { display: block; }
+.cat-run img, .cat-sprint img {
   display: block;
   width: auto;
   max-width: none;
@@ -470,16 +477,16 @@ onBeforeUnmount(() => {
 .cat-eyes::after { left: 59px; width: 6.5px; }
 
 /* Alternate support and recovery, with opposite timing at the hind paws. */
-.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='yarn-carry']) {
+.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='sprint'], [data-pose='yarn-carry']) {
   --cat-rise: -.45px;
   --cat-push: 6deg;
 }
-.home-cat[data-pose='run'] { --cat-rise: -2.2px; --cat-push: 9deg; }
-.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='yarn-carry']) .cat-sprite {
+.home-cat:is([data-pose='run'], [data-pose='sprint']) { --cat-rise: -2.2px; --cat-push: 9deg; }
+.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='sprint'], [data-pose='yarn-carry']) .cat-sprite {
   clip-path: polygon(0 0, 100% 0, 100% 100%, 44px 100%, 44px 34px, 0 34px);
   animation: cat-step var(--cat-period) steps(1) infinite, cat-stride var(--cat-period) ease-in-out infinite;
 }
-.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='yarn-carry']) .cat-detail {
+.home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='sprint'], [data-pose='yarn-carry']) .cat-detail {
   display: block;
   clip-path: polygon(0 34px, 47px 32px, 47px 48px, 0 48px);
   transform-origin: 39px 34px;

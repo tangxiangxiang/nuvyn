@@ -5,12 +5,12 @@ type DailyPose = typeof dailyPoses[number]
 export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
 export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
-export type CatPose = Exclude<CatAction, 'play'> | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
+export type CatPose = Exclude<CatAction, 'play'> | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
 export type YarnPose = 'sleep' | `yarn-${YarnAction}`
 
 const aliases = {
-  static: 'idle', turn: 'idle', petting: 'stretch', eating: 'crouch',
+  static: 'idle', turn: 'idle', sprint: 'run', petting: 'stretch', eating: 'crouch',
   satisfied: 'stretch', teasing: 'crouch', pounce: 'run',
 } as const
 
@@ -93,10 +93,16 @@ export function planChase(x: number, limit: number, facing: CatDirection, ball: 
 }
 
 export function planStride(distance: number, run: boolean) {
+  const span = Math.abs(distance)
+  // A longer dash uses the stretched-tail sprint; short chases keep the
+  // existing run. Timing and pose share this single gait decision.
+  const gait = run ? (span >= 130 ? 'sprint' : 'run') : 'walk'
+  const strideLength = gait === 'sprint' ? 56 : run ? 40 : 21
+  const speed = gait === 'sprint' ? .2 : run ? .145 : .048
   // Complete the final step before planting the feet. Each cycle has two contacts.
-  const cycles = Math.max(1, Math.round(Math.abs(distance) / (run ? 40 : 21)))
-  const period = Math.min(Math.abs(distance) / cycles / (run ? .145 : .048), run ? 290 : 510)
+  const cycles = Math.max(1, Math.round(span / strideLength))
+  const period = Math.min(span / cycles / speed, run ? 290 : 510)
   // Allow at least one 60 Hz refresh for each of the 16 running frames.
   const step = Math.max(run ? 270 : 310, period)
-  return { step, duration: step * cycles }
+  return { gait, step, duration: step * cycles } as const
 }

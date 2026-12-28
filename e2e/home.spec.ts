@@ -261,6 +261,8 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   const stage = page.locator('.home-cat')
+  // A short lane exercises normal running. The full-width lane can sprint.
+  await stage.evaluate(el => { el.style.flex = '0 0 214px' })
   await expect(stage).toHaveAttribute('data-pose', 'run', { timeout: 8000 })
   const strip = stage.locator('.cat-run img')
   await expect(strip).toBeVisible()
@@ -322,6 +324,70 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
   for (const contact of [run[0]!, run[15]!]) {
     expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
   }
+})
+
+test('Home cat sprints at the same head and body scale without shrinking or clipping', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .9 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  await expect(stage).toHaveAttribute('data-pose', 'sprint', { timeout: 8000 })
+  const strip = stage.locator('.cat-sprint img')
+  await expect(strip).toBeVisible()
+  const playback = await strip.evaluate((image: HTMLImageElement) => ({
+    width: image.naturalWidth, height: image.naturalHeight, slotWidth: image.clientWidth / 16,
+    slotHeight: image.clientHeight, steps: getComputedStyle(image).animationTimingFunction,
+  }))
+  expect(playback).toMatchObject({ width: 3072, height: 96, slotWidth: 96, slotHeight: 48 })
+  expect(playback.steps).toContain('steps(16')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  const { idle, sprint } = await stage.evaluate(async el => {
+    const atlas = new Image()
+    atlas.src = getComputedStyle(el.querySelector('.cat-sprite')!).backgroundImage.slice(5, -2)
+    const strip = el.querySelector<HTMLImageElement>('.cat-sprint img')!
+    await Promise.all([atlas.decode(), strip.decode()])
+    const canvas = document.createElement('canvas')
+    canvas.width = 192
+    canvas.height = 96
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    function measure(image: HTMLImageElement, x: number) {
+      ctx.clearRect(0, 0, 192, 96)
+      ctx.drawImage(image, -x, 0)
+      const { data } = ctx.getImageData(0, 0, 192, 96)
+      let area = 0, left = 192, right = 0, top = 96, bottom = 0, eyeTop = 96, eyeBottom = 0, eyeLeft = 192, eyeRight = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! < 128) continue
+        const px = (i / 4) % 192, py = Math.floor(i / (4 * 192))
+        area++
+        left = Math.min(left, px)
+        right = Math.max(right, px)
+        top = Math.min(top, py)
+        bottom = Math.max(bottom, py)
+        if ((data[i]! + data[i + 1]! + data[i + 2]!) / 3 > 145) {
+          eyeTop = Math.min(eyeTop, py)
+          eyeBottom = Math.max(eyeBottom, py)
+          eyeLeft = Math.min(eyeLeft, px)
+          eyeRight = Math.max(eyeRight, px)
+        }
+      }
+      return { area, left, right, top, bottom, height: bottom - top + 1, eyeHeight: eyeBottom - eyeTop + 1, eyeWidth: eyeRight - eyeLeft + 1 }
+    }
+    return { idle: measure(atlas, 0), sprint: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192)) }
+  })
+  for (const frame of sprint) {
+    // The stretched running silhouette is wider, but head height and ground
+    // are comparable. Do not scale its padded 256px source canvas to fit.
+    expect(frame.area / idle.area).toBeGreaterThan(1)
+    expect(frame.area / idle.area).toBeLessThan(1.55)
+    expect(frame.height / idle.height).toBeGreaterThan(.9)
+    expect(frame.height / idle.height).toBeLessThan(1.15)
+    expect(frame.eyeHeight / idle.eyeHeight).toBeGreaterThanOrEqual(.85)
+    expect(frame.eyeHeight / idle.eyeHeight).toBeLessThanOrEqual(1.15)
+    expect(frame.eyeWidth / idle.eyeWidth).toBeGreaterThanOrEqual(.8)
+    expect(frame.left).toBeGreaterThan(0)
+    expect(frame.right).toBeLessThan(191)
+  }
+  for (const contact of [sprint[0]!, sprint[15]!]) expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
@@ -588,9 +654,36 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
   await page.goto('/')
   const scene = page.locator('.home-cat')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
+  // Observe the actual short catch pose, then the landing. Polling for a
+  // fleeting pose could miss it and fail for the correct animation.
+  await scene.evaluate(el => {
+    let catchAt: number | undefined
+    let catchX = 0
+    const track = el.querySelector('.cat-track')!
+    const observer = new MutationObserver(() => {
+      const pose = el.getAttribute('data-pose')
+      if (pose === 'yarn-chase' && catchAt === undefined) {
+        catchAt = performance.now()
+        catchX = track.getBoundingClientRect().x
+      } else if (catchAt !== undefined && pose !== 'yarn-chase') {
+        el.setAttribute('data-test-landing-ms', String(performance.now() - catchAt))
+        el.setAttribute('data-test-landing-pose', pose ?? '')
+        el.setAttribute('data-test-landing-dx', String(Math.abs(track.getBoundingClientRect().x - catchX)))
+        el.setAttribute('data-test-landing-embedded', String(el.hasAttribute('data-embedded-yarn')))
+        observer.disconnect()
+      }
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
   await page.getByRole('button', { name: /^毛线球：/ }).click()
   await expect(scene).toHaveAttribute('data-pose', 'run')
-  await expect(scene).toHaveAttribute('data-pose', 'yarn-chase')
+  await expect(scene).toHaveAttribute('data-test-landing-ms')
+  const held = Number(await scene.getAttribute('data-test-landing-ms'))
+  expect(held).toBeGreaterThanOrEqual(90)
+  expect(held).toBeLessThan(260)
+  await expect(scene).toHaveAttribute('data-test-landing-pose', 'crouch')
+  expect(Number(await scene.getAttribute('data-test-landing-dx'))).toBeLessThan(1)
+  await expect(scene).toHaveAttribute('data-test-landing-embedded', 'false')
 })
 
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {
@@ -602,6 +695,7 @@ test('Home cat turns through five grounded frames without shifting its track', a
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await page.getByRole('button', { name: '互动选项' }).click()
   await page.getByRole('button', { name: '喂食' }).click()
+  await expect(scene).toHaveAttribute('data-pose', 'eating')
   await expect(scene).toHaveAttribute('data-pose', 'satisfied')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   const lane = (await scene.boundingBox())!
@@ -814,10 +908,13 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
         }
       }, undefined, { timeout: 2500 })
       expect(await together.jsonValue()).toBeGreaterThan(original!.x)
-      await page.waitForFunction(() => document.querySelector('.home-cat[data-pose="yarn-chase"]'))
     }
 
-    const result = await stage.evaluate(el => {
+    // Capture and interrupt while the embedded pose is actually on screen,
+    // including the brief chase catch, in the same browser evaluation.
+    const captured = await page.waitForFunction(kind => {
+      const el = document.querySelector(`.home-cat[data-pose="yarn-${kind}"][data-embedded-yarn="true"]`)
+      if (!el) return
       const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
       const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
       const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
@@ -828,7 +925,9 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
         dy: Math.abs(ball.top + ball.height / 2 - actor.top - y!),
         actorShift: el.querySelector('.cat-track')!.getBoundingClientRect().left - actor.left,
       }
-    })
+    }, kind)
+    const result = await captured.jsonValue()
+    await captured.dispose()
     expect(result.dx).toBeLessThan(1)
     expect(result.dy).toBeLessThan(1)
     expect(result.actorShift).toBeCloseTo(0, 1)

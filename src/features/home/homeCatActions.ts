@@ -5,6 +5,7 @@ import {
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
 
 export const mealDuration = 2400
+const chaseCatchDuration = 120
 
 /** Leave the ball where it is. If a pose cannot reach it, don't pull it
  * across the floor to make the pose fit. */
@@ -55,13 +56,20 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
       await pause(lead, signal)
       signal.throwIfAborted()
       await scene.travel(chase.target, true, signal)
+      signal.throwIfAborted()
+      // The ball may still be rolling after the cat reaches the target.
+      // Plant the feet rather than continuing the running pose in place.
+      scene.pose('crouch')
     }
     await Promise.all([scene.roll(chase.roll, duration, signal), follow()])
     signal.throwIfAborted()
     scene.embed('yarn-chase')
-    await pause(460, signal)
+    // The catch artwork is airborne. Show the contact very briefly, then
+    // land; a long stationary hold makes the leap look like hovering.
+    await pause(chaseCatchDuration, signal)
     signal.throwIfAborted()
     scene.revealYarn()
+    scene.pose('crouch')
   } else if ((kind === 'tap' || kind === 'chase') && available >= 8) {
     await scene.roll(distance, 660, signal)
   } else if (Math.abs(dy) > 3) {
