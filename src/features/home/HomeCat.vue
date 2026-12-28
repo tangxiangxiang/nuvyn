@@ -114,6 +114,7 @@ let attentionRelease: AbortController | undefined
 let attentionTarget: CatAttention | undefined
 let pointerNear: { x: number; y: number } | undefined
 let attentionCooldown = 0
+let keyboardFocus: HTMLElement | undefined
 let feedHold: { pointerId: number; element: HTMLElement; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
 let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number; rest?: PetRestPose } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
@@ -195,6 +196,7 @@ function cancelBall() {
 function pressBall(event: PointerEvent) {
   if (!event.isPrimary || event.button !== 0 || !active() || !scene || ballGesture || !(event.currentTarget instanceof HTMLElement)) return
   const element = event.currentTarget
+  keyboardFocus = undefined
   element.setPointerCapture(event.pointerId)
   // Direct manipulation owns the lane until the pointer is released.
   const drop = suspend()
@@ -285,6 +287,7 @@ function cancelCat() {
 function pressCat(event: PointerEvent) {
   if (!event.isPrimary || event.button !== 0 || !active() || !scene || catGesture || !(event.currentTarget instanceof HTMLElement)) return
   const element = event.currentTarget
+  keyboardFocus = undefined
   const previousLift = scene.catLift
   const rest = restingPosture()
   suspend()
@@ -350,6 +353,29 @@ function liftCatWithKeyboard() {
   settleCat()
 }
 
+function focusDirectControl(event: FocusEvent | KeyboardEvent) {
+  const element = event.currentTarget
+  if (!(element instanceof HTMLElement) || !element.matches(':focus-visible') || keyboardFocus === element) return
+  keyboardFocus = element
+  // Do not let autonomous motion move a keyboard target or hide the
+  // focused yarn in an embedded pose. An explicit interaction still runs.
+  if (!active() || !scene || interaction.value || feedHold || ballGesture || catGesture) return
+  const rest = restingPosture()
+  suspend()
+  if (rest && !reduced?.matches) scene.pose(rest)
+}
+
+function blurDirectControl(event: FocusEvent) {
+  if (keyboardFocus !== event.currentTarget) return
+  const rest = restingPosture()
+  keyboardFocus = undefined
+  // Tab can move straight from one direct target to the other. Let that
+  // focus event settle before restarting autonomous play.
+  queueMicrotask(() => {
+    if (scene && !keyboardFocus) syncActivity(rest)
+  })
+}
+
 function clearAttentionTimer() {
   if (attentionTimer !== undefined) window.clearTimeout(attentionTimer)
   attentionTimer = undefined
@@ -363,7 +389,7 @@ function leaveAttention() {
 
 function checkAttention() {
   attentionTimer = undefined
-  if (!pointerNear || !active() || !scene || !stage.value || reduced?.matches || interaction.value || feedHold || ballGesture || catGesture) return
+  if (!pointerNear || !active() || !scene || !stage.value || reduced?.matches || keyboardFocus || interaction.value || feedHold || ballGesture || catGesture) return
   const bounds = stage.value.getBoundingClientRect()
   const x = pointerNear.x - bounds.left
   const y = pointerNear.y - bounds.top
@@ -388,7 +414,7 @@ function checkAttention() {
 }
 
 function watchPointer(event: PointerEvent) {
-  if (event.pointerType !== 'mouse' || event.buttons || !active() || reduced?.matches || interaction.value || feedHold || ballGesture || catGesture) return
+  if (event.pointerType !== 'mouse' || event.buttons || !active() || reduced?.matches || keyboardFocus || interaction.value || feedHold || ballGesture || catGesture) return
   pointerNear = { x: event.clientX, y: event.clientY }
   // One local dwell timer; the event only stores coordinates, no layout read.
   if (attentionTimer === undefined) attentionTimer = window.setTimeout(checkAttention, 180)
@@ -432,6 +458,10 @@ function syncActivity(initialRest?: PetRestPose) {
   // The static atlas and meal art work without the larger motion strips.
   // Mount those strips only once, when this visible cat can actually move.
   motionAssets.value = true
+  if (keyboardFocus) {
+    if (!life && initialRest) scene?.pose(initialRest)
+    return
+  }
   if (!life && !ballGesture && !catGesture && scene && scene.width >= 96) start(scene, null, 0, 0, initialRest)
 }
 
@@ -511,6 +541,7 @@ onBeforeUnmount(() => {
   reduced?.removeEventListener('change', onMotionPreferenceChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', cancelPointerInteractions)
+  keyboardFocus = undefined
   suspend()
   pendingArt.clear()
   scene = undefined
@@ -553,6 +584,7 @@ onBeforeUnmount(() => {
           </div>
           <button type="button" class="cat-hit" :class="{ 'is-dragging': catDragging }" :aria-label="t('home.cat_pet_direct')"
             :aria-description="t('home.cat_drag_hint')" :title="t('home.cat_drag_hint')"
+            @focus="focusDirectControl" @blur="blurDirectControl" @keydown="focusDirectControl"
             @pointerdown="pressCat" @pointermove="moveCat" @pointerup="endCat" @pointercancel="cancelCatPointer"
             @lostpointercapture="cancelCatPointer" @click="clickCat" @contextmenu.prevent
             @keydown.left.prevent="nudgeCat(-1)" @keydown.right.prevent="nudgeCat(1)" @keydown.up.prevent="liftCatWithKeyboard" />
@@ -563,6 +595,7 @@ onBeforeUnmount(() => {
         <div ref="yarnArt" class="cat-ball-lift">
           <img class="cat-ball" :src="yarnUrl" width="13" height="13" alt="" draggable="false" />
           <button type="button" class="cat-ball-hit" :class="{ 'is-dragging': ballDragging }" :aria-label="t('home.cat_ball_direct')"
+            @focus="focusDirectControl" @blur="blurDirectControl" @keydown="focusDirectControl"
             @pointerdown="pressBall" @pointermove="moveBall" @pointerup="endBall" @pointercancel="cancelBallPointer"
             @lostpointercapture="cancelBallPointer" @click="clickBall" @contextmenu.prevent
             @keydown.left.prevent="nudgeBall(-1)" @keydown.right.prevent="nudgeBall(1)"

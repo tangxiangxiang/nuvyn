@@ -124,7 +124,10 @@ while the ball and its hit target follow both axes. Release keeps the horizontal
 position and lets the lifted ball fall and settle; reduced motion settles immediately.
 Escape, pointer cancellation, resize and unmount release the gesture.
 Keyboard users can activate both controls, move horizontally using left/right,
-and lift or lower the ball using up/down.
+and lift or lower the ball using up/down. Keyboard-visible focus suspends
+autonomous travel and embedded-yarn actions so focus cannot drift or disappear;
+explicit interactions still work, and normal activity resumes after focus leaves.
+Mouse presses take pointer ownership as before.
 Direct play starts with a chase, then usually rests; it may instead follow
 with one tap, roll, or carry. It never repeats three forced chases.
 The independent yarn has a small ground shadow that stays on the floor when

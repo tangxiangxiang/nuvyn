@@ -380,6 +380,96 @@ test.describe('Home cat delayed artwork', () => {
   })
 })
 
+test('Home cat stops autonomous movement at keyboard focus and resumes after Tab leaves', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .55 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const cat = stage.getByRole('button', { name: '抚摸小猫', exact: true })
+  const ball = stage.getByRole('button', { name: /^毛线球：/ })
+  const track = stage.locator('.cat-track')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  // Establish keyboard modality outside the scene, then focus a genuinely
+  // moving actor. Tab between the actual adjacent direct controls below.
+  await page.keyboard.press('Tab')
+  await page.locator('.theme-toggle').focus()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.waitForFunction(() => !!document.querySelector('.home-cat[data-pose="walk"] .cat-track')?.getAnimations()[0],
+    undefined, { timeout: 7000, polling: 'raf' })
+  await cat.focus()
+  await expect(cat).toBeFocused()
+  expect(await cat.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  expect(await track.evaluate(el => el.getAnimations().length)).toBe(0)
+  const still = await track.evaluate(async el => {
+    const samples: number[] = []
+    for (let i = 0; i < 12; i++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      samples.push(el.getBoundingClientRect().x)
+    }
+    return Math.max(...samples) - Math.min(...samples)
+  })
+  expect(still).toBeLessThan(.5)
+  const before = (await track.boundingBox())!
+  await cat.press('ArrowRight')
+  expect((await track.boundingBox())!.x).toBeCloseTo(before.x + 24, 0)
+  await expect(cat).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(ball).toBeFocused()
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await page.keyboard.press('Tab')
+  await expect(ball).not.toBeFocused()
+  const moving = await page.waitForFunction(() => !!document.querySelector('.home-cat[data-pose="walk"] .cat-track')?.getAnimations()[0],
+    undefined, { timeout: 7000, polling: 'raf' })
+  expect(await moving.jsonValue()).toBe(true)
+  await moving.dispose()
+})
+
+test('Home cat keeps the focused yarn visible through its usual autonomous sleep interval', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .65 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const cat = stage.getByRole('button', { name: '抚摸小猫', exact: true })
+  const ball = stage.getByRole('button', { name: /^毛线球：/ })
+  const track = stage.locator('.cat-ball-track')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await page.keyboard.press('Tab')
+  await cat.focus()
+  await page.keyboard.press('Tab')
+  await expect(ball).toBeFocused()
+  expect(await ball.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const observed = await stage.evaluate(async el => {
+    const hit = el.querySelector('.cat-ball-hit')!
+    const ball = el.querySelector('.cat-ball-track')!
+    const x = ball.getBoundingClientRect().x
+    const started = performance.now()
+    let focusLost = false, hidden = false, embedded = false, active = false, displacement = 0, samples = 0
+    // Sample actual browser frames across the full initial idle period.
+    // The deterministic seed ordinarily makes the kitten sleep on the yarn.
+    while (performance.now() - started < 7000) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      focusLost ||= document.activeElement !== hit
+      hidden ||= getComputedStyle(hit).visibility !== 'visible'
+      embedded ||= el.hasAttribute('data-embedded-yarn')
+      active ||= el.querySelector('.cat-track')!.getAnimations().length > 0
+      displacement = Math.max(displacement, Math.abs(ball.getBoundingClientRect().x - x))
+      samples++
+    }
+    return { focusLost, hidden, embedded, active, displacement, samples }
+  })
+  expect(observed.samples).toBeGreaterThan(2)
+  expect(observed).toMatchObject({ focusLost: false, hidden: false, embedded: false, active: false, displacement: 0 })
+  const before = (await track.boundingBox())!
+  await ball.press('ArrowRight')
+  expect((await track.boundingBox())!.x).toBeCloseTo(before.x + 24, 0)
+  await expect(ball).toBeFocused()
+  await expect(stage).not.toHaveAttribute('data-embedded-yarn')
+})
+
 test('Home cat notices a nearby pointer and returns from the front glance without following the user', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -1494,7 +1584,7 @@ test('Home cat cancels a held yarn on escape or resize and can play again', asyn
 test('Home cat can be held, dragged and released without moving the ground shadow or yarn', async ({ page }, testInfo) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.goto('/')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
   await page.getByRole('article', { name: 'HOME' }).waitFor()
   const stage = page.locator('.home-cat')
   const hit = stage.getByRole('button', { name: '抚摸小猫', exact: true })
@@ -1533,12 +1623,38 @@ test('Home cat can be held, dragged and released without moving the ground shado
   await expect(hit).not.toHaveClass(/is-dragging/)
   await page.mouse.up()
   await expect(stage).toHaveAttribute('data-pose', 'static')
+  await stage.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.dataset.pose !== 'petting') return
+      el.setAttribute('data-test-held-key-pet', 'true')
+      observer.disconnect()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
   await hit.press('Enter')
-  await expect(stage).toHaveAttribute('data-pose', 'petting')
+  await expect(stage).toHaveAttribute('data-test-held-key-pet', 'true')
   await expect(stage).toHaveAttribute('data-pose', 'static')
+})
 
+test('Home cat lands after a keyboard-focused control is taken over by the pointer', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const hit = stage.getByRole('button', { name: '抚摸小猫', exact: true })
+  const art = stage.locator('.cat-lift')
+  const yarn = stage.locator('.cat-ball-track')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  const ball = (await yarn.boundingBox())!
+  // A keyboard-visible target remains static on enabling motion, but a
+  // real pointer press takes over and must restore ordinary autonomy.
+  await page.keyboard.press('Tab')
+  await hit.focus()
+  await expect(hit).toBeFocused()
+  expect(await hit.evaluate(el => el.matches(':focus-visible'))).toBe(true)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
   await hit.hover()
   await page.mouse.down()
   await expect(stage).toHaveAttribute('data-pose', 'held')
