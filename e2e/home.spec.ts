@@ -352,6 +352,8 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
   expect(playback).toMatchObject({ width: 3072, height: 96, slotWidth: 96, slotHeight: 48 })
   expect(playback.steps).toContain('steps(16')
   expect(playback.distance / playback.duration).toBeGreaterThanOrEqual(.28)
+  expect(playback.distance / playback.duration).toBeLessThanOrEqual(.35 + 1e-10)
+  expect(playback.period).toBeGreaterThanOrEqual(270)
   expect(playback.duration / playback.period).toBeCloseTo(Math.round(playback.duration / playback.period))
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   const { idle, sprint } = await stage.evaluate(async el => {
@@ -408,6 +410,59 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
     expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
     expect(contact.height / idle.height).toBeGreaterThan(.9)
   }
+})
+
+test('Home cat sprints near 130px at the intended speed and lands without running in place', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .9 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  // 239px lane minus the 96px actor gives a 143px limit. The deterministic
+  // target selection produces 17 + .9 * (143 - 17) = 130.4px.
+  await stage.evaluate(el => { el.style.flex = '0 0 239px' })
+  const result = await stage.evaluate(async el => {
+    const track = el.querySelector<HTMLElement>('.cat-track')!
+    const image = el.querySelector<HTMLImageElement>('.cat-sprint img')!
+    const position = () => new DOMMatrixReadOnly(getComputedStyle(track).transform).m41
+    const samples: { time: number; x: number }[] = []
+    let playback: { distance: number; duration: number; period: number; timing: string; target: number } | undefined
+    const deadline = performance.now() + 8000
+    while (performance.now() < deadline) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      const travel = track.getAnimations()[0]
+      if (el.dataset.pose === 'sprint' && image.complete && image.clientWidth && travel?.effect) {
+        const effect = travel.effect as KeyframeEffect
+        const duration = Number(effect.getTiming().duration)
+        if (!playback) {
+          const positions = effect.getKeyframes().map(frame => new DOMMatrixReadOnly(String(frame.transform)).m41)
+          const target = positions.at(-1)!
+          const css = getComputedStyle(image)
+          playback = { distance: Math.abs(target - positions[0]!), duration,
+            period: parseFloat(css.animationDuration) * 1000, timing: css.animationTimingFunction, target }
+        }
+        if (typeof travel.currentTime === 'number') samples.push({ time: travel.currentTime, x: position() })
+      } else if (playback && el.dataset.pose !== 'sprint') {
+        return { playback, samples, finalPose: el.dataset.pose, finalX: position(), running: track.getAnimations().length }
+      }
+    }
+    throw new Error('Boundary sprint did not complete')
+  })
+  expect(result.playback.distance).toBeGreaterThanOrEqual(130)
+  expect(result.playback.distance).toBeLessThan(132)
+  expect(result.playback.timing).toContain('steps(16')
+  expect(result.playback.period).toBeGreaterThanOrEqual(270)
+  expect(result.playback.duration / result.playback.period).toBeCloseTo(1)
+  expect(result.playback.distance / result.playback.duration).toBeGreaterThanOrEqual(.28)
+  expect(result.playback.distance / result.playback.duration).toBeLessThanOrEqual(.35 + 1e-10)
+  expect(result.samples.length).toBeGreaterThan(2)
+  const first = result.samples[0]!, last = result.samples.at(-1)!
+  expect(last.time - first.time).toBeGreaterThan(100)
+  const actualSpeed = Math.abs(last.x - first.x) / (last.time - first.time)
+  expect(actualSpeed).toBeCloseTo(result.playback.distance / result.playback.duration, 2)
+  expect(result.finalPose).toBe('idle')
+  expect(result.finalX).toBeCloseTo(result.playback.target, 1)
+  expect(result.running).toBe(0)
+  await expect(stage.locator('.cat-sprint img')).toBeHidden()
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {

@@ -97,10 +97,26 @@ export function planStride(distance: number, run: boolean) {
   // A longer dash uses the stretched-tail sprint; short chases keep the
   // existing run. Timing and pose share this single gait decision.
   const gait = run ? (span >= 130 ? 'sprint' : 'run') : 'walk'
-  // A gallop covers more ground per cycle. Increase the stride as well
-  // as the travel speed so the 16-frame strip needn't skip frames at 60 Hz.
-  const strideLength = gait === 'sprint' ? 84 : run ? 40 : 21
-  const speed = gait === 'sprint' ? .3 : run ? .145 : .048
+  if (gait === 'sprint') {
+    const minPeriod = 270 // 16 frames at 60 Hz, with a small margin
+    const normalMaxPeriod = 290
+    const targetSpeed = .3
+    const minSpeed = .28
+    const maxSpeed = .35
+    // Rounding alone can fit too many full strides into a short dash.
+    // Limit the count to strides that can reach the minimum speed without
+    // shortening their 16-frame period.
+    const cycles = Math.max(1, Math.min(Math.round(span / 84), Math.floor(span / (minPeriod * minSpeed))))
+    const stride = span / cycles
+    // The 270–290ms cadence has gaps (e.g. 130px fits neither one nor
+    // two cycles at 280–350px/s). In those gaps, lengthen the period only
+    // enough to cap travel speed; never shorten it or skip a frame.
+    const maxPeriod = Math.max(normalMaxPeriod, stride / maxSpeed)
+    const step = Math.max(minPeriod, Math.min(stride / targetSpeed, maxPeriod))
+    return { gait, step, duration: step * cycles } as const
+  }
+  const strideLength = run ? 40 : 21
+  const speed = run ? .145 : .048
   // Complete the final step before planting the feet. Each cycle has two contacts.
   const cycles = Math.max(1, Math.round(span / strideLength))
   const period = Math.min(span / cycles / speed, run ? 290 : 510)

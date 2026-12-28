@@ -78,6 +78,48 @@ describe('Home cat behavior', () => {
     expect(spriteFor('sprint')).toEqual(spriteFor('run')) // loaded-strip fallback
   })
 
+  it('keeps ordinary run and walk timing unchanged at the sprint threshold', () => {
+    expect(planStride(129, true)).toEqual({ gait: 'run', step: 290, duration: 870 })
+    expect(planStride(130, false)).toEqual({ gait: 'walk', step: 130 / 6 / .048, duration: 130 / 6 / .048 * 6 })
+  })
+
+  it.each([130, 131, 167, 168, 169, 180, 420, 600, 1000])(
+    'sprints %spx in either direction at a safe speed and with complete contact cycles', distance => {
+      for (const signedDistance of [distance, -distance]) {
+        const { gait, step, duration } = planStride(signedDistance, true)
+        expect(gait).toBe('sprint')
+        expect(distance / duration).toBeGreaterThanOrEqual(.28 - 1e-10)
+        expect(distance / duration).toBeLessThanOrEqual(.35 + 1e-10)
+        expect(step).toBeGreaterThanOrEqual(270)
+        expect(step / 16).toBeGreaterThanOrEqual(1000 / 60)
+        expect(duration / step).toBeCloseTo(Math.round(duration / step))
+      }
+    },
+  )
+
+  it('extends only the upper cadence bound when no normal full cycle fits the speed range', () => {
+    const first = planStride(130, true)
+    expect(first.duration / first.step).toBe(1)
+    expect(first.step).toBeCloseTo(130 / .35)
+    for (const distance of [167, 168, 169, 180, 420, 600, 1000]) {
+      expect(planStride(distance, true).step).toBeLessThanOrEqual(290)
+    }
+    // Include the gaps between feasible cycle counts and the rounding
+    // boundaries; preserving the lower period bound is non-negotiable.
+    for (let distance = 130; distance <= 1000; distance += .25) {
+      const { step, duration } = planStride(distance, true)
+      expect(distance / duration).toBeGreaterThanOrEqual(.28 - 1e-10)
+      expect(distance / duration).toBeLessThanOrEqual(.35 + 1e-10)
+      expect(step).toBeGreaterThanOrEqual(270)
+      expect(duration / step).toBeCloseTo(Math.round(duration / step))
+      if (step > 290) {
+        const minCycles = Math.ceil(distance / (290 * .35))
+        const maxCycles = Math.floor(distance / (270 * .28))
+        expect(minCycles).toBeGreaterThan(maxCycles)
+      }
+    }
+  })
+
   it('turns inward at either edge and limits any one move', () => {
     for (const seed of [0, .33, .99]) {
       const fromLeft = chooseCatTarget(0, 800, () => seed)

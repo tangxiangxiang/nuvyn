@@ -59,8 +59,13 @@ the head and eyes stay comparable in size across the extended/gathered phases.
 The original 2048×256 sprint sheet remains reproducible by its existing hash.
 Moves of at least 130px that already request running use the faster stride;
 ordinary short runs and chases retain the original run. A sprint targets
-84px per stride and 300px/s, preserving the 270–290ms cadence. Both complete
-whole 16-frame strides.
+84px per stride and 300px/s, normally within a 270–290ms cadence. Bound the
+whole-stride count by the 280px/s minimum at 270ms. When no whole stride count
+fits 280–350px/s within the normal cadence (for example, 130px or 210px),
+relax only the upper period bound to cap travel at 350px/s. At 130px this is
+one complete 371.43ms stride, rather than two 270ms strides at 241px/s.
+Never reduce the 270ms floor: the 16 frames have at least one 60Hz refresh
+per frame in theory. Both gaits finish complete strides on contact frames.
 The fallback walk and run alternate the original poses with short,
 offline lower-leg recovery variants while the strips load.
 The 96×48 CSS pixel slots include transparent margins. Local CSS layers reuse
