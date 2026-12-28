@@ -26,8 +26,21 @@ Walking uses the owner's PixelForge export `小猫_pixel_frames.zip`
 To rebuild `walk.png`, pack the 24 transparent 106×96 PNGs in `05_行走`
 in manifest order, left to right without padding or resizing (2544×96).
 Frames 1–8 start the walk with a blink. Frames 9–24 loop at four frames
-per stride period. The 2× strip is offset by 22px horizontally and 5px
-vertically in the existing slot so the eyes and paws align with idle.
+per stride period in the original strip. `python scripts/home-cat-motion-sprites.py`
+packs the original and motion-warped midpoint frames into `walk-smooth.webp`
+(5088×96, 48 frames, eight per stride). The original 24 frames remain exact;
+the first 16 play once, followed by the remaining 32 on repeat. The 2× strip is
+offset by 22px horizontally and 5px vertically in the existing slot so the eyes
+and paws align with idle. Walking distance and stride duration do not change.
+
+Turning uses the existing idle frame at both ends of a five-frame strip;
+three generated standing three-quarter/front poses fill the midpoint. The
+transparent source sheet has SHA-256
+`1bb6a4d2982cc315116cca6e78d2959df2b2ae674b85d007fa7d27d8b74d1abf`.
+Run `python scripts/home-cat-motion-sprites.py TURN_SHEET.png [ASSET_DIR]` to
+pack `turn.webp` (960×96). The five frames share the same ground
+anchor; only the starting facing mirrors the strip. The logical facing still
+changes halfway through the original turn duration.
 
 Running uses the owner's upright-tail 16-frame transparent strip (5632×704).
 Rebuild `run.png` with
@@ -42,6 +55,12 @@ the same slot for the idle tail, alternating hind paws and closed-eye nuzzle.
 The independent ball is 13px across including padding
 to match the 10–12px visible yarn in the baked poses. The sleeping pose includes
 yarn in the original art and is used only when the ball is nearby.
+
+Click the cat to use the existing petting pose, or click the independent yarn
+ball to start yarn play. Holding the ball for 350 ms enables horizontal dragging
+inside the lane, bounded so the cat can still reach it. Release leaves the ball
+in place; Escape, pointer cancellation, resize and unmount release the gesture.
+Keyboard users can activate both controls and move the ball with arrow keys.
 
 Rebuild the WebP assets with `python scripts/home-cat-sprites.py SOURCE.png OUTPUT_DIR` using
 the exact original above and Pillow, NumPy and SciPy. A clipboard copy or

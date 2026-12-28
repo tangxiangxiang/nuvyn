@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interact, live } from '../homeCatActions'
-import { createCatMotion } from '../homeCatMotion'
+import { createCatMotion, turnDuration } from '../homeCatMotion'
 
 function setup() {
   const stage = document.createElement('div')
@@ -20,6 +20,27 @@ describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   afterEach(() => { vi.useRealTimers() })
 
+  it('places a dragged yarn ball within reach of the paws at either edge', () => {
+    const stage = document.createElement('div')
+    Object.defineProperty(stage, 'clientWidth', { value: 500 })
+    const track = (width: number) => {
+      const el = document.createElement('div')
+      el.style.transform = 'none'
+      Object.defineProperty(el, 'offsetWidth', { value: width })
+      return el
+    }
+    const yarn = track(13)
+    const scene = createCatMotion({ stage, cat: track(96), yarn, yarnArt: track(13), bowl: track(22) })
+    const left = () => parseFloat(yarn.style.transform.slice('translateX('.length))
+    scene.placeBall(250)
+    expect(left()).toBeCloseTo(243.5)
+    scene.placeBall(-100)
+    expect(left()).toBeCloseTo(96 - 66.31 - 6.5)
+    scene.placeBall(1000)
+    expect(left()).toBeCloseTo(500 - (96 - 66.31) - 6.5)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('shows the bowl only while feeding and clears it on reset', async () => {
     const { stage, scene } = setup()
     const owner = new AbortController()
@@ -33,10 +54,15 @@ describe('Home cat motion ownership', () => {
     expect(stage.dataset.bowl).toBeUndefined()
 
     const interrupted = interact(scene, 'feed', true, owner.signal)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(stage.dataset.pose).toBe('eating')
+    expect(stage.dataset.bowl).toBe('true')
     owner.abort()
     scene.reset()
     await expect(interrupted).rejects.toBe(owner.signal.reason)
     expect(stage.dataset.bowl).toBeUndefined()
+    expect(stage.dataset.food).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('keeps looking toward the user while feed is held, then eats one serving', async () => {
@@ -110,10 +136,12 @@ describe('Home cat motion ownership', () => {
     const old = new AbortController()
     const turn = scene.face(-1, old.signal)
     expect(stage.dataset.pose).toBe('turn')
+    expect(stage.dataset.turnFrom).toBe('right')
     // Resolve the pause, but replace the owner before its continuation runs.
     vi.advanceTimersToNextTimer()
     old.abort()
     scene.reset()
+    expect(stage.dataset.turnFrom).toBeUndefined()
     const next = new AbortController()
     const current = live(scene, next.signal)
     await expect(turn).rejects.toBe(old.signal.reason)
@@ -123,5 +151,22 @@ describe('Home cat motion ownership', () => {
     next.abort()
     await expect(current).rejects.toBe(next.signal.reason)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the visual turn origin fixed across the logical midpoint in both directions', async () => {
+    const { stage, scene } = setup()
+    const signal = new AbortController().signal
+    for (const [to, from] of [[-1, 'right'], [1, 'left']] as const) {
+      const turn = scene.face(to, signal)
+      expect(stage.dataset.pose).toBe('turn')
+      expect(stage.dataset.turnFrom).toBe(from)
+      await vi.advanceTimersByTimeAsync(turnDuration / 2)
+      expect(scene.direction).toBe(to)
+      expect(stage.dataset.turnFrom).toBe(from)
+      await vi.advanceTimersByTimeAsync(turnDuration / 2)
+      await turn
+      scene.pose('idle')
+      expect(stage.dataset.turnFrom).toBeUndefined()
+    }
   })
 })

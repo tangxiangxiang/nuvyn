@@ -4,9 +4,10 @@ import { onKeyStroke } from '@vueuse/core'
 import { NButton, NIcon, NPopover } from 'naive-ui'
 import { BallFootball, Fish, HandMove, Paw } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
-import walkUrl from './cat-assets/walk.png'
+import walkUrl from './cat-assets/walk-smooth.webp'
 import runUrl from './cat-assets/run.png'
 import feedUrl from './cat-assets/feed.png'
+import turnUrl from './cat-assets/turn.webp'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
@@ -19,6 +20,7 @@ const cat = ref<HTMLElement | null>(null)
 const walkReady = ref(false)
 const runReady = ref(false)
 const feedReady = ref(false)
+const turnReady = ref(false)
 const yarn = ref<HTMLElement | null>(null)
 const yarnArt = ref<HTMLElement | null>(null)
 const bowl = ref<HTMLElement | null>(null)
@@ -28,17 +30,24 @@ const interaction = ref<CatInteraction | null>(null)
 const controls = ref<HTMLElement | null>(null)
 const actionButtons = ref<HTMLElement | null>(null)
 const expanded = ref(false)
+const ballDragging = ref(false)
+const ballHoldMs = 350
+const ballMoveTolerance = 8
 
 async function toggleControls(event: MouseEvent) {
-  expanded.value = !expanded.value
-  if (expanded.value && event.detail === 0) {
+  if (expanded.value) {
+    closeControls()
+    return
+  }
+  expanded.value = true
+  if (event.detail === 0) {
     await nextTick()
     if (expanded.value) actionButtons.value?.querySelector('button')?.focus({ preventScroll: true })
   }
 }
 
 function closeControls(restoreFocus = false) {
-  releaseFeed()
+  cancelFeed()
   if (restoreFocus) controls.value?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus({ preventScroll: true })
   expanded.value = false
 }
@@ -51,6 +60,7 @@ function onPopoverOutside(event: MouseEvent) {
 }
 
 onKeyStroke('Escape', () => {
+  cancelBall()
   if (!expanded.value) return
   closeControls(controls.value?.contains(document.activeElement) || actionButtons.value?.contains(document.activeElement))
 })
@@ -62,10 +72,20 @@ let reduced: MediaQueryList | undefined
 let visible = false
 let scene: CatMotion | undefined
 let feedHold: { pointerId: number; controller: AbortController } | undefined
+let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; timer: number } | undefined
 
 function releaseFeed() {
-  feedHold?.controller.abort()
+  const hold = feedHold
   feedHold = undefined
+  hold?.controller.abort()
+}
+
+function cancelFeed() {
+  if (!feedHold) return
+  // Abort the choreography before releasing its hold. A cancelled gesture
+  // is not a confirmed serving, even if the begging delay has elapsed.
+  suspend()
+  syncActivity()
 }
 
 function pressFeed(event: PointerEvent) {
@@ -80,6 +100,79 @@ function endFeed(event: PointerEvent) {
   if (feedHold?.pointerId === event.pointerId) releaseFeed()
 }
 
+function cancelFeedPointer(event: PointerEvent) {
+  if (feedHold?.pointerId === event.pointerId) cancelFeed()
+}
+
+function clearBallGesture() {
+  const gesture = ballGesture
+  ballGesture = undefined
+  ballDragging.value = false
+  if (!gesture) return
+  window.clearTimeout(gesture.timer)
+  if (gesture.element.hasPointerCapture(gesture.pointerId)) gesture.element.releasePointerCapture(gesture.pointerId)
+}
+
+function cancelBall() {
+  if (!ballGesture) return
+  clearBallGesture()
+  syncActivity()
+}
+
+function pressBall(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0 || !active() || !scene || ballGesture || !(event.currentTarget instanceof HTMLElement)) return
+  const element = event.currentTarget
+  element.setPointerCapture(event.pointerId)
+  // Direct manipulation owns the lane until the pointer is released.
+  suspend()
+  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, center: scene.ball, timer: 0 }
+  ballGesture = gesture
+  gesture.timer = window.setTimeout(() => {
+    if (ballGesture !== gesture || !active()) return
+    ballDragging.value = true
+  }, ballHoldMs)
+}
+
+function moveBall(event: PointerEvent) {
+  const gesture = ballGesture
+  if (!gesture || gesture.pointerId !== event.pointerId || !scene) return
+  const dx = event.clientX - gesture.x
+  if (ballDragging.value) scene.placeBall(gesture.center + dx)
+  else if (Math.hypot(dx, event.clientY - gesture.y) > ballMoveTolerance) cancelBall()
+}
+
+function endBall(event: PointerEvent) {
+  const gesture = ballGesture
+  if (!gesture || gesture.pointerId !== event.pointerId) return
+  const dragged = ballDragging.value
+  const tap = !dragged && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= ballMoveTolerance
+  if (dragged) moveBall(event)
+  clearBallGesture()
+  if (tap) runInteraction('tease')
+  else syncActivity()
+}
+
+function cancelBallPointer(event: PointerEvent) {
+  if (ballGesture?.pointerId === event.pointerId) cancelBall()
+}
+
+function clickBall(event: MouseEvent) {
+  // Pointer release decides tap versus drag; keyboard activation is a tap.
+  if (event.detail === 0) runInteraction('tease')
+}
+
+function nudgeBall(direction: -1 | 1) {
+  if (!scene || !active()) return
+  suspend()
+  scene.placeBall(scene.ball + direction * 24)
+  syncActivity()
+}
+
+function cancelPointerInteractions() {
+  cancelFeed()
+  cancelBall()
+}
+
 function clickAction(action: CatInteraction, event: MouseEvent) {
   // Pointer feeding starts on press. Keyboard activation still uses click.
   if (action !== 'feed' || event.detail === 0) runInteraction(action)
@@ -90,6 +183,7 @@ function suspend() {
   life = undefined
   interaction.value = null
   releaseFeed()
+  clearBallGesture()
   return scene?.reset() ?? 0
 }
 
@@ -99,7 +193,7 @@ function active() {
 
 function syncActivity() {
   if (!active()) suspend()
-  else if (!life && !reduced?.matches && scene && scene.width >= 96) start(scene, null)
+  else if (!life && !ballGesture && !reduced?.matches && scene && scene.width >= 96) start(scene, null)
 }
 
 function start(motion: CatMotion, action: CatInteraction | null, drop = 0) {
@@ -155,7 +249,7 @@ onMounted(() => {
   intersection.observe(element)
   reduced.addEventListener('change', onMotionPreferenceChange)
   document.addEventListener('visibilitychange', syncActivity)
-  window.addEventListener('blur', releaseFeed)
+  window.addEventListener('blur', cancelPointerInteractions)
 })
 
 onBeforeUnmount(() => {
@@ -163,7 +257,7 @@ onBeforeUnmount(() => {
   intersection?.disconnect()
   reduced?.removeEventListener('change', onMotionPreferenceChange)
   document.removeEventListener('visibilitychange', syncActivity)
-  window.removeEventListener('blur', releaseFeed)
+  window.removeEventListener('blur', cancelPointerInteractions)
   suspend()
   scene = undefined
 })
@@ -173,9 +267,9 @@ onBeforeUnmount(() => {
   <div class="cat-header">
     <div ref="stage" class="home-cat" :class="{ 'feed-ready': feedReady }"
       :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms' }"
-      data-pose="static" data-facing="right" aria-hidden="true">
+      data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
-        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady }">
+        <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'turn-ready': turnReady }" aria-hidden="true">
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
           <div class="cat-walk">
@@ -184,17 +278,25 @@ onBeforeUnmount(() => {
           <div class="cat-run">
             <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
           </div>
+          <div class="cat-turn-frames">
+            <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
+          </div>
           <div class="cat-feed">
             <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
           </div>
         </div>
+        <button type="button" class="cat-hit" :aria-label="t('home.cat_pet_direct')" @click="runInteraction('pet')" />
       </div>
       <div ref="yarn" class="cat-ball-track">
-        <div ref="yarnArt" class="cat-ball-lift">
+        <div ref="yarnArt" class="cat-ball-lift" aria-hidden="true">
           <img class="cat-ball" :src="yarnUrl" width="13" height="13" alt="" draggable="false" />
         </div>
+        <button type="button" class="cat-ball-hit" :class="{ 'is-dragging': ballDragging }" :aria-label="t('home.cat_ball_direct')"
+          @pointerdown="pressBall" @pointermove="moveBall" @pointerup="endBall" @pointercancel="cancelBallPointer"
+          @lostpointercapture="cancelBallPointer" @click="clickBall" @contextmenu.prevent
+          @keydown.left.prevent="nudgeBall(-1)" @keydown.right.prevent="nudgeBall(1)" />
       </div>
-      <div ref="bowl" class="cat-bowl-track">
+      <div ref="bowl" class="cat-bowl-track" aria-hidden="true">
         <img class="cat-kibble" :src="bowlUrl" alt="" draggable="false" />
         <img class="cat-fish" :src="fishBowlUrl" alt="" draggable="false" />
       </div>
@@ -226,7 +328,7 @@ onBeforeUnmount(() => {
             :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
             :data-active="interaction === action" @click="clickAction(action, $event)"
             @pointerdown="action === 'feed' && pressFeed($event)"
-            @pointerup="endFeed" @pointercancel="endFeed" @lostpointercapture="endFeed">
+            @pointerup="endFeed" @pointercancel="cancelFeedPointer" @lostpointercapture="cancelFeedPointer">
             <template #icon><NIcon :component="icon" :size="18" aria-hidden="true" /></template>
             {{ t(`home.cat_${action}`) }}
           </NButton>
@@ -247,6 +349,11 @@ onBeforeUnmount(() => {
 .home-cat { position: relative; flex: 1 1 0; min-width: 0; height: 48px; pointer-events: none; }
 .cat-track, .cat-ball-track { position: absolute; inset: auto auto 0 0; }
 .cat-track { width: min(96px, 100%); height: 48px; }
+.cat-hit, .cat-ball-hit { position: absolute; border: 0; background: transparent; padding: 0; pointer-events: auto; border-radius: 4px; }
+.cat-hit { inset: 3px 16% 0; cursor: pointer; }
+.cat-ball-hit { inset: -4px; cursor: grab; touch-action: none; user-select: none; }
+.cat-ball-hit.is-dragging { cursor: grabbing; }
+.cat-hit:focus-visible, .cat-ball-hit:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cat-drawing { position: absolute; bottom: 0; left: 50%; translate: -50%; width: 96px; height: 48px; transform-origin: bottom center; scale: var(--cat-scale, 1); }
 .home-cat[data-facing='left'] .cat-drawing { transform: scaleX(-1); }
 /* The begging artwork looks left in the atlas. Keep it looking right,
@@ -285,9 +392,10 @@ onBeforeUnmount(() => {
   width: auto;
   max-width: none;
   height: 48px;
-  /* Four frames per stride period. Play the opening blink just once. */
-  animation: cat-walk-start calc(2 * var(--cat-period)) steps(8),
-    cat-walk-loop calc(4 * var(--cat-period)) steps(16) calc(2 * var(--cat-period)) infinite;
+  /* Eight frames per stride, including the motion-interpolated midpoints.
+     Keep the original duration and play the opening blink just once. */
+  animation: cat-walk-start calc(2 * var(--cat-period)) steps(16),
+    cat-walk-loop calc(4 * var(--cat-period)) steps(32) calc(2 * var(--cat-period)) infinite;
 }
 @keyframes cat-walk-start { from { transform: translateX(0); } to { transform: translateX(calc(-100% / 3)); } }
 @keyframes cat-walk-loop { from { transform: translateX(calc(-100% / 3)); } to { transform: translateX(-100%); } }
@@ -303,6 +411,17 @@ onBeforeUnmount(() => {
   animation: cat-run-loop var(--cat-period) steps(16) infinite;
 }
 @keyframes cat-run-loop { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+
+/* A turn now passes through standing three-quarter and front poses. The
+   strip carries its own facing, so the logical midpoint flip is invisible.
+   Hold the exact destination idle sprite if the choreography finishes late. */
+.cat-turn-frames { display: none; position: absolute; inset: 0; overflow: hidden; }
+.home-cat[data-pose='turn'] .turn-ready :is(.cat-sprite, .cat-detail) { display: none; }
+.home-cat[data-pose='turn'] .turn-ready .cat-turn-frames { display: block; }
+.home-cat[data-pose='turn'][data-turn-from='right'] .turn-ready { transform: none; }
+.home-cat[data-pose='turn'][data-turn-from='left'] .turn-ready { transform: scaleX(-1); }
+.cat-turn-frames img { display: block; width: auto; max-width: none; height: 48px; animation: cat-turn-strip var(--cat-turn) steps(4) both; }
+@keyframes cat-turn-strip { from { transform: translateX(0); } to { transform: translateX(calc(96px - 100%)); } }
 
 .cat-feed { display: none; position: absolute; inset: 0; overflow: hidden; }
 .home-cat.feed-ready:is([data-pose='eating'], [data-pose='satisfied']) :is(.cat-sprite, .cat-detail) { display: none; }

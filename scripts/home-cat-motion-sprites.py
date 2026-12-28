@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Offline sprite packing and motion interpolation; no browser dependencies.
+
+Usage: python scripts/home-cat-motion-sprites.py [TURN_SHEET.png] [ASSET_DIR]
+The walk midpoint frames are derived from the original 24-frame walk.png.
+The optional turn sheet is the three-pose transparent reference art.
+"""
+import hashlib
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from scipy.ndimage import gaussian_filter, map_coordinates, median_filter, label
+
+WALK_SHA = '30c25f6d83400932742a36754a80b969f6494091967e1076b8173052c5714628'
+TURN_SHA = '1bb6a4d2982cc315116cca6e78d2959df2b2ae674b85d007fa7d27d8b74d1abf'
+
+
+def load_rgba(image):
+    return np.asarray(image.convert('RGBa'), dtype=np.float32) / 255
+
+
+def flow(a, b):
+    # Local multi-channel patch matching. Alpha carries the silhouette, while
+    # premultiplied color preserves small eyes and whiskers during the warp.
+    best = np.full(a.shape[:2], np.inf, dtype=np.float32)
+    motion = np.zeros((*a.shape[:2], 2), dtype=np.float32)
+    for dy in range(-7, 8):
+        for dx in range(-7, 8):
+            candidate = np.roll(b, (-dy, -dx), axis=(0, 1))
+            delta = (a - candidate) ** 2
+            cost = gaussian_filter(delta[..., :3].sum(axis=-1) + 1.5 * delta[..., 3], 2.0)
+            cost += .00012 * (dx * dx + dy * dy)
+            better = cost < best
+            best[better] = cost[better]
+            motion[better] = dy, dx
+    return np.stack([gaussian_filter(median_filter(motion[..., axis], 3), 1.1) for axis in range(2)], axis=0)
+
+
+def warp_half(source, motion):
+    grid = np.indices(source.shape[:2], dtype=np.float32)
+    coords = grid.copy()
+    for _ in range(3):
+        coords = grid - .5 * np.stack([map_coordinates(m, coords, order=1, mode='nearest') for m in motion])
+    return np.stack([map_coordinates(source[..., c], coords, order=1, mode='constant') for c in range(4)], axis=-1)
+
+
+def midpoint(a, b, preserve_blink=False):
+    # Warp the two neighboring poses toward the same time before combining
+    # aligned, premultiplied pixels. Never crossfade the unchanged frames.
+    a, b = load_rgba(a), load_rgba(b)
+    a, b = np.pad(a, ((8, 8), (8, 8), (0, 0))), np.pad(b, ((8, 8), (8, 8), (0, 0)))
+    mid = (warp_half(a, flow(a, b)) + warp_half(b, flow(b, a))) / 2
+    mid = mid[8:-8, 8:-8]
+    if preserve_blink:
+        # Occlusion makes the opening blink unsuitable for optical-flow eye
+        # interpolation. Keep its original sharp eye shape until the next
+        # keyframe, while the legs and rest of the silhouette still move.
+        y, x = np.indices(mid.shape[:2])
+        face = (np.clip((x - 48) / 8, 0, 1) * np.clip((50 - y) / 7, 0, 1))[..., None]
+        mid = mid * (1 - face) + a[8:-8, 8:-8] * face
+    mid = np.uint8(np.clip(mid * 255 + .5, 0, 255))
+    return Image.fromarray(mid, 'RGBa').convert('RGBA')
+
+
+def walk_sprites(output):
+    source_path = output / 'walk.png'
+    if hashlib.sha256(source_path.read_bytes()).hexdigest() != WALK_SHA:
+        raise ValueError('Expected the exact original 24-frame walk strip')
+    with Image.open(source_path) as source:
+        if source.size != (24 * 106, 96):
+            raise ValueError('Unexpected walk strip dimensions')
+        frames = [source.crop((i * 106, 0, (i + 1) * 106, 96)).convert('RGBA') for i in range(24)]
+    strip = Image.new('RGBA', (48 * 106, 96))
+    for i, frame in enumerate(frames):
+        # The opening blink runs once; the steady gait loops back to frame 9.
+        following = frames[8 if i == 23 else i + 1]
+        strip.paste(frame, (2 * i * 106, 0))
+        strip.paste(midpoint(frame, following, preserve_blink=i < 3), ((2 * i + 1) * 106, 0))
+    strip.save(output / 'walk-smooth.webp', lossless=True, method=6)
+
+
+def grounded_pose(tile):
+    # Mechanical atlas preparation: remove tiny disconnected alpha specks,
+    # uniformly scale the isolated generated pose and align its feet.
+    data = np.array(tile.convert('RGBA'))
+    groups, _ = label(data[..., 3] >= 16, structure=np.ones((3, 3)))
+    sizes = np.bincount(groups.ravel())
+    sizes[0] = 0
+    data[sizes[groups] < 100] = 0
+    sprite = Image.fromarray(data)
+    bounds = sprite.getchannel('A').point(lambda value: 255 if value >= 32 else 0).getbbox()
+    sprite = sprite.crop(bounds)
+    sprite = sprite.resize((round(sprite.width * 75 / sprite.height), 75), Image.Resampling.LANCZOS)
+    frame = Image.new('RGBA', (192, 96))
+    frame.alpha_composite(sprite, ((192 - sprite.width) // 2, 94 - sprite.height))
+    return frame
+
+
+def turn_sprites(source_path, output):
+    if hashlib.sha256(source_path.read_bytes()).hexdigest() != TURN_SHA:
+        raise ValueError('Expected the original transparent three-frame turn sheet')
+    with Image.open(source_path) as source, Image.open(output / 'poses.webp') as atlas:
+        if source.mode != 'RGBA' or source.width % 3:
+            raise ValueError('Expected three equally sized transparent tiles')
+        width = source.width // 3
+        right, front, left = [grounded_pose(source.crop((i * width, 0, (i + 1) * width, source.height))) for i in range(3)]
+        idle = atlas.crop((0, 0, 192, 96)).convert('RGBA')
+    # Start and end on the exact original idle sprite. Between those contact
+    # poses, the standing cat pivots through three distinct angles.
+    frames = [idle, right, front, left, idle.transpose(Image.Transpose.FLIP_LEFT_RIGHT)]
+    strip = Image.new('RGBA', (len(frames) * 192, 96))
+    for i, frame in enumerate(frames):
+        strip.paste(frame, (i * 192, 0))
+    strip.save(output / 'turn.webp', lossless=True, method=6)
+
+
+if __name__ == '__main__':
+    output = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('src/features/home/cat-assets')
+    walk_sprites(output)
+    if len(sys.argv) > 1:
+        turn_sprites(Path(sys.argv[1]), output)

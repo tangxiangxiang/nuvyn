@@ -78,6 +78,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
 
   function pose(next: CatPose) {
     const { frame, step } = spriteFor(next)
+    if (next !== 'turn') delete stage.dataset.turnFrom
     stage.dataset.pose = next
     stage.style.setProperty('--cat-frame', atlasPosition(frame))
     stage.style.setProperty('--cat-step', atlasPosition(step))
@@ -100,6 +101,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
   async function face(next: CatDirection, signal: AbortSignal) {
     signal.throwIfAborted()
     if (direction === next) return
+    stage.dataset.turnFrom = direction === 1 ? 'right' : 'left'
     pose('turn')
     await pause(turnDuration / 2, signal)
     signal.throwIfAborted()
@@ -179,6 +181,13 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     return dy
   }
 
+  function placeBall(center: number) {
+    // Keep the leading paws able to reach the ball at either end of the lane.
+    const tap = yarnAnchor('yarn-tap').x
+    const edge = limit(cat) >= 20 ? Math.min(tap, 96 - tap) : yarn.offsetWidth / 2
+    place(yarn, Math.max(edge, Math.min(center, width - edge)) - yarnRadius)
+  }
+
   resize(true)
   return {
     get limit() { return limit(cat) },
@@ -186,7 +195,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     get x() { return offset(cat) },
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
-    resize, reset, pose, orient, face, travel, embed, revealYarn, roll,
+    resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall,
     showBowl: (position: number, food: CatFood) => {
       place(bowl, position)
       stage.dataset.food = food
