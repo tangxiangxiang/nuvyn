@@ -171,7 +171,7 @@ const STRINGS: Strings = {
   'home.cat_feed': { zh: '喂食', en: 'Feed' },
   'home.cat_tease': { zh: '逗猫', en: 'Play with cat' },
   'home.cat_pet_direct': { zh: '抚摸小猫', en: 'Pet the cat' },
-  'home.cat_ball_direct': { zh: '毛线球：点击逗猫，长按拖动，方向键移动', en: 'Yarn ball: click to play, hold to drag, arrow keys to move' },
+  'home.cat_ball_direct': { zh: '毛线球：点击逗猫，长按上下左右拖动，方向键移动或抛起', en: 'Yarn ball: click to play, hold to drag in any direction, arrow keys to move or lift' },
   'home.activity': { zh: '年度活动', en: 'Activity' },
   'home.activity_total_one': { zh: '{count} 次活动', en: '{count} activity' },
   'home.activity_total': { zh: '{count} 次活动', en: '{count} activities' },

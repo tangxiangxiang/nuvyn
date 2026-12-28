@@ -3,6 +3,7 @@
 
 Usage: python scripts/home-cat-motion-sprites.py [TURN_SHEET.png] [ASSET_DIR]
        python scripts/home-cat-motion-sprites.py --reaction SHEET.png [ASSET_DIR]
+       python scripts/home-cat-motion-sprites.py --smooth [ASSET_DIR]
 The walk midpoint frames are derived from the original 24-frame walk.png.
 The optional turn sheet is the three-pose transparent reference art.
 """
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter, map_coordinates, median_filter, label
+from scipy.ndimage import gaussian_filter, map_coordinates, median_filter, label, shift
 
 WALK_SHA = '30c25f6d83400932742a36754a80b969f6494091967e1076b8173052c5714628'
 TURN_SHA = '1bb6a4d2982cc315116cca6e78d2959df2b2ae674b85d007fa7d27d8b74d1abf'
@@ -81,6 +82,76 @@ def walk_sprites(output):
         strip.paste(frame, (2 * i * 106, 0))
         strip.paste(midpoint(frame, following, preserve_blink=i < 3), ((2 * i + 1) * 106, 0))
     strip.save(output / 'walk-smooth.webp', lossless=True, method=6)
+
+
+def eye_center(image):
+    pixels = np.asarray(image)
+    y, x = np.where((pixels[:, :, 3] >= 128) & (pixels[:, :, :3].mean(2) > 150))
+    if not len(x):
+        raise ValueError('Missing eye registration')
+    return np.array((y.mean(), x.mean()))
+
+
+def registered_midpoint(a, b, conservative=False):
+    # A hop can change altitude beyond the local flow search radius. Align
+    # both frames at their halfway eye position before interpolating limbs.
+    # Use a one-sided motion warp, not a crossfade: a blended silhouette
+    # paints two semi-transparent tails/paws when their shapes change.
+    delta = (eye_center(b) - eye_center(a)) / 2
+    pad = 16 + int(np.ceil(np.abs(delta).max()))
+    def registered(image, movement):
+        padded = np.pad(load_rgba(image), ((pad, pad), (pad, pad), (0, 0)))
+        return shift(padded, (*np.rint(movement), 0), order=0, mode='constant', prefilter=False)
+    first, second = registered(a, delta), registered(b, -delta)
+    mask_a, mask_b = first[..., 3] >= .5, second[..., 3] >= .5
+    overlap = (mask_a & mask_b).sum() / (mask_a | mask_b).sum()
+    bottom_a = np.where(np.asarray(a)[..., 3] >= 128)[0].max()
+    bottom_b = np.where(np.asarray(b)[..., 3] >= 128)[0].max()
+    target_bottom = round((bottom_a + bottom_b) / 2)
+    # When a limb or tail changes topology substantially, a local flow warp
+    # can tear its outline. Prefer one clean authored silhouette at the
+    # halfway position over a smeared or disconnected invented paw. During
+    # the anticipation/landing on the ground, keep the local body transition.
+    if overlap < (.78 if conservative and abs(int(bottom_b) - int(bottom_a)) > 1 else .73):
+        result = registered(a, (target_bottom - bottom_a, delta[1]))[pad:-pad, pad:-pad]
+        return Image.fromarray(np.uint8(np.clip(result * 255 + .5, 0, 255)), 'RGBa').convert('RGBA')
+    result = warp_half(first, flow(first, second))
+    # Eyes and their tiny catchlights are not elastic. Retain the registered
+    # original eye pixels in the middle of the local warp, with a soft seam
+    # in the surrounding black coat so the kitten never gains blurry eyes.
+    bright = (first[..., 3] >= .5) & ((first[..., :3].mean(2) / np.maximum(first[..., 3], 1e-6)) > 150 / 255)
+    y, x = np.where(bright)
+    if len(x):
+        yy, xx = np.indices(bright.shape)
+        edge = np.minimum.reduce([xx - x.min() + 4, x.max() + 4 - xx, yy - y.min() + 4, y.max() + 4 - yy])
+        mask = np.clip(edge / 3, 0, 1)[..., None]
+        result = result * (1 - mask) + first * mask
+    # Keep the halfway foot-height on the same ground/airborne trajectory,
+    # rather than lifting a planted paw because of a local registration error.
+    result_bottom = np.where(result[..., 3] >= .5)[0].max() - pad
+    if abs(int(result_bottom) - target_bottom) > 1:
+        result = shift(result, (target_bottom - result_bottom, 0, 0), order=0, mode='constant', prefilter=False)
+    result = result[pad:-pad, pad:-pad]
+    return Image.fromarray(np.uint8(np.clip(result * 255 + .5, 0, 255)), 'RGBa').convert('RGBA')
+
+
+def smooth_strips(output):
+    # Retain every original key pose verbatim. Insert one actual
+    # motion-compensated midpoint between each pair. A one-shot jump must
+    # finish on the exact original idle frame, not loop to its first frame.
+    for name, count, looping in [('run.png', 16, True), ('sprint.webp', 16, True), ('reaction.webp', 8, False)]:
+        with Image.open(output / name) as source:
+            if source.size != (192 * count, 96):
+                raise ValueError(f'Unexpected keyframe dimensions for {name}')
+            originals = [source.crop((i * 192, 0, (i + 1) * 192, 96)).convert('RGBA') for i in range(count)]
+        total = count * 2 if looping else count * 2 - 1
+        strip = Image.new('RGBA', (192 * total, 96))
+        for i, frame in enumerate(originals):
+            strip.paste(frame, (i * 384, 0))
+            if looping or i + 1 < count:
+                following = originals[(i + 1) % count]
+                strip.paste(registered_midpoint(frame, following, conservative=not looping), (i * 384 + 192, 0))
+        strip.save(output / f'{Path(name).stem}-smooth.webp', lossless=True, method=6)
 
 
 def grounded_pose(tile):
@@ -159,7 +230,10 @@ def reaction_sprites(source_path, output):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 2 and sys.argv[1] == '--reaction':
+    if len(sys.argv) > 1 and sys.argv[1] == '--smooth':
+        output = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('src/features/home/cat-assets')
+        smooth_strips(output)
+    elif len(sys.argv) > 2 and sys.argv[1] == '--reaction':
         output = Path(sys.argv[3]) if len(sys.argv) > 3 else Path('src/features/home/cat-assets')
         reaction_sprites(Path(sys.argv[2]), output)
     else:

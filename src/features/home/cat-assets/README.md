@@ -48,6 +48,10 @@ Rebuild `run.png` with
 checks the source SHA-256, uses one scale and ground line for the entire
 stride, and starts and ends on contact frames to match the idle pose.
 The animation loops once per stride and travel uses the same cadence.
+The served `run-smooth.webp` and `sprint-smooth.webp` interleave their
+16 original key poses with 16 motion-compensated midpoint poses (32 frames
+per cycle); cadence and travel speed are unchanged. The browser samples the
+strip at the display refresh rate, so high-refresh displays benefit most.
 Fast running uses a compact 16-frame revision of the owner's original sprint
 sheet, referencing the existing idle and normal-run character. The generated
 2048×768 transparent 4×4 source `compact-sprint-source.png` has SHA-256
@@ -91,19 +95,28 @@ The poses share one .29 scale and the original idle eye-center X. Planted paws
 share the idle ground line; the arc rises up to 13 CSS px at the apex and
 descends through a distinct forepaw-reaching pose. The one-shot 630ms strip
 starts and ends on exact idle atlas pixels and stays inside the 96×48 slot.
+`reaction-smooth.webp` adds 7 registered midpoints (15 total frames),
+keeping the 630ms duration, original silhouette anchors and exact idle endpoints.
+Rebuild all three smooth strips using
+`python scripts/home-cat-motion-sprites.py --smooth [ASSET_DIR]`.
 Until it loads, or under reduced motion, use the original nuzzle.
-The retro effects are small transparent drawings separate from the cat atlas:
-`sprint-dust.svg` and `sprint-speed.svg` appear only while sprinting,
-`catch-stars.svg` only during the brief yarn catch, and
-`reaction-surprise.svg` only during the initial perk of the reaction.
+Running and sprinting are deliberately shown without dust or speed lines,
+and catching yarn no longer displays stars. `reaction-surprise.svg` appears
+only during the initial perk of the petting reaction.
 A subtle CSS contact shadow stays at the shared ground line (narrowing during
 the airborne reaction); none of these layers change the actor's bounds,
 movement, or collision anchors. Reduced motion retains only the static shadow.
 
-Click the independent yarn ball to start yarn play. Holding the ball for 350 ms enables horizontal dragging
-inside the lane, bounded so the cat can still reach it. Release leaves the ball
-in place; Escape, pointer cancellation, resize and unmount release the gesture.
-Keyboard users can activate both controls and move the ball with arrow keys.
+Click the independent yarn ball to start yarn play. Holding the ball for 350 ms enables two-dimensional dragging
+inside the lane: it can be moved horizontally within the reachable paw range or
+lifted as high as the top of the 48px stage. Its floor shadow follows only X,
+while the ball and its hit target follow both axes. Release keeps the horizontal
+position and lets the lifted ball fall and settle; reduced motion settles immediately.
+Escape, pointer cancellation, resize and unmount release the gesture.
+Keyboard users can activate both controls, move horizontally using left/right,
+and lift or lower the ball using up/down.
+Direct play starts with a chase, then usually rests; it may instead follow
+with one tap, roll, or carry. It never repeats three forced chases.
 The independent yarn has a small ground shadow that stays on the floor when
 lifted. Releases settle using the height at the baked contact anchor, with a
 short fall and a small rebound only for raised poses. Rotation follows actual

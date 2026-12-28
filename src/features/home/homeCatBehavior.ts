@@ -68,6 +68,13 @@ export function chooseYarnAction(random = Math.random): YarnAction {
   return roll < .33 ? 'tap' : roll < .61 ? 'chase' : roll < .79 ? 'roll' : roll < .87 ? 'tangled' : 'carry'
 }
 
+/** A direct play session often ends after the chase; occasionally it changes
+ * into a different, quieter action instead of repeating the same pounce. */
+export function chooseYarnFollowup(random = Math.random): Exclude<YarnAction, 'chase' | 'tangled'> | undefined {
+  const roll = random()
+  return roll < .55 ? undefined : roll < .78 ? 'tap' : roll < .91 ? 'roll' : 'carry'
+}
+
 export function planYarnPose(ballCenter: number, actor: number, actorWidth: number, actorLimit: number, bakedX: number) {
   function choice(direction: CatDirection) {
     const anchor = direction === 1 ? bakedX : actorWidth - bakedX
@@ -98,14 +105,14 @@ export function planStride(distance: number, run: boolean) {
   // existing run. Timing and pose share this single gait decision.
   const gait = run ? (span >= 130 ? 'sprint' : 'run') : 'walk'
   if (gait === 'sprint') {
-    const minPeriod = 270 // 16 frames at 60 Hz, with a small margin
+    const minPeriod = 270 // 16 authored key poses at 60 Hz, with a small margin
     const normalMaxPeriod = 290
     const targetSpeed = .3
     const minSpeed = .28
     const maxSpeed = .35
     // Rounding alone can fit too many full strides into a short dash.
     // Limit the count to strides that can reach the minimum speed without
-    // shortening their 16-frame period.
+    // shortening their key-pose period.
     const cycles = Math.max(1, Math.min(Math.round(span / 84), Math.floor(span / (minPeriod * minSpeed))))
     const stride = span / cycles
     // The 270–290ms cadence has gaps (e.g. 130px fits neither one nor
@@ -120,7 +127,7 @@ export function planStride(distance: number, run: boolean) {
   // Complete the final step before planting the feet. Each cycle has two contacts.
   const cycles = Math.max(1, Math.round(span / strideLength))
   const period = Math.min(span / cycles / speed, run ? 290 : 510)
-  // Allow at least one 60 Hz refresh for each of the 16 running frames.
+  // Allow at least one 60 Hz refresh for each of the 16 authored running poses.
   const step = Math.max(run ? 270 : 310, period)
   return { gait, step, duration: step * cycles } as const
 }

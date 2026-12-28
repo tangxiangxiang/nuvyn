@@ -271,18 +271,18 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
     return {
       width: image.naturalWidth,
       height: image.naturalHeight,
-      frameWidth: image.clientWidth / 16,
+      frameWidth: image.clientWidth / 32,
       frameHeight: image.clientHeight,
       timing: style.animationTimingFunction,
       duration: parseFloat(style.animationDuration) * 1000,
       stride: parseFloat(getComputedStyle(image).getPropertyValue('--cat-period')),
     }
   })
-  expect(playback.width).toBe(16 * 192)
+  expect(playback.width).toBe(32 * 192)
   expect(playback.height).toBe(96)
   expect(playback.frameWidth).toBe(96)
   expect(playback.frameHeight).toBe(48)
-  expect(playback.timing).toContain('steps(16')
+  expect(playback.timing).toContain('steps(32')
   expect(playback.duration).toBeCloseTo(playback.stride, 0)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(stage).toHaveAttribute('data-pose', 'static')
@@ -314,14 +314,14 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
     }
     return {
       idle: measure(atlas, -2 * parseFloat(style.backgroundPositionX), -2 * parseFloat(style.backgroundPositionY)),
-      run: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192, 0)),
+      run: Array.from({ length: 32 }, (_, i) => measure(strip, i * 192, 0)),
     }
   })
   for (const frame of run) {
     expect(frame.area / idle.area).toBeGreaterThan(.9)
     expect(frame.area / idle.area).toBeLessThan(1.1)
   }
-  for (const contact of [run[0]!, run[15]!]) {
+  for (const contact of [run[0]!, run[30]!, run[31]!]) {
     expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
   }
 })
@@ -341,37 +341,26 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
     const style = getComputedStyle(image)
     const positions = travel.getKeyframes().map(frame => new DOMMatrixReadOnly(String(frame.transform)).m41)
     const drawing = image.closest('.cat-drawing')!
-    const accents = Array.from(drawing.querySelectorAll<HTMLImageElement>('.cat-dust, .cat-speed-lines'))
-    const bounds = drawing.getBoundingClientRect()
+    const visibleAccents = Array.from(drawing.querySelectorAll('.cat-effect')).filter(el => getComputedStyle(el).display !== 'none').length
     return {
-      width: image.naturalWidth, height: image.naturalHeight, slotWidth: image.clientWidth / 16,
+      width: image.naturalWidth, height: image.naturalHeight, slotWidth: image.clientWidth / 32,
       slotHeight: image.clientHeight, steps: style.animationTimingFunction,
       duration: Number(travel.getTiming().duration), distance: Math.abs(positions.at(-1)! - positions[0]!),
       period: parseFloat(style.animationDuration) * 1000,
-      accents: accents.map(accent => {
-        const rect = accent.getBoundingClientRect()
-        return { loaded: accent.complete && accent.naturalWidth > 0, visible: getComputedStyle(accent).display !== 'none',
-          pointerEvents: getComputedStyle(accent).pointerEvents,
-          bounded: rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
-            && rect.top >= bounds.top && rect.bottom <= bounds.bottom + 1 }
-      }),
+      visibleAccents,
     }
   }, undefined, { polling: 'raf', timeout: 8000 })).jsonValue()
   expect(playback).toBeTruthy()
   if (!playback) throw new Error('Sprint animation was not observed')
-  expect(playback).toMatchObject({ width: 3072, height: 96, slotWidth: 96, slotHeight: 48 })
-  expect(playback.steps).toContain('steps(16')
+  expect(playback).toMatchObject({ width: 6144, height: 96, slotWidth: 96, slotHeight: 48 })
+  expect(playback.steps).toContain('steps(32')
   expect(playback.distance / playback.duration).toBeGreaterThanOrEqual(.28)
   expect(playback.distance / playback.duration).toBeLessThanOrEqual(.35 + 1e-10)
   expect(playback.period).toBeGreaterThanOrEqual(270)
   expect(playback.duration / playback.period).toBeCloseTo(Math.round(playback.duration / playback.period))
   await expect(stage).toHaveAttribute('data-pose', 'idle')
-  expect(playback.accents).toEqual([
-    { loaded: true, visible: true, pointerEvents: 'none', bounded: true },
-    { loaded: true, visible: true, pointerEvents: 'none', bounded: true },
-  ])
-  await expect(stage.locator('.cat-dust')).toBeHidden()
-  await expect(stage.locator('.cat-speed-lines')).toBeHidden()
+  expect(playback.visibleAccents).toBe(0)
+  await expect(stage.locator('.cat-dust, .cat-speed-lines')).toHaveCount(0)
   await expect(stage.locator('.cat-ground')).toBeVisible()
   const { idle, sprint } = await stage.evaluate(async el => {
     const atlas = new Image()
@@ -404,7 +393,7 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
       }
       return { area, left, right, top, bottom, height: bottom - top + 1, eyeHeight: eyeBottom - eyeTop + 1, eyeWidth: eyeRight - eyeLeft + 1, eyeCenterX: (eyeLeft + eyeRight) / 2 }
     }
-    return { idle: measure(atlas, 0), sprint: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192)) }
+    return { idle: measure(atlas, 0), sprint: Array.from({ length: 32 }, (_, i) => measure(strip, i * 192)) }
   })
   for (const frame of sprint) {
     // The running silhouette may extend, but the body must remain compact
@@ -426,7 +415,7 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
     expect(frame.left).toBeGreaterThan(0)
     expect(frame.right).toBeLessThan(191)
   }
-  for (const contact of [sprint[0]!, sprint[15]!]) {
+  for (const contact of [sprint[0]!, sprint[30]!, sprint[31]!]) {
     expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
     expect(contact.height / idle.height).toBeGreaterThan(.9)
   }
@@ -469,7 +458,7 @@ test('Home cat sprints near 130px at the intended speed and lands without runnin
   })
   expect(result.playback.distance).toBeGreaterThanOrEqual(130)
   expect(result.playback.distance).toBeLessThan(132)
-  expect(result.playback.timing).toContain('steps(16')
+  expect(result.playback.timing).toContain('steps(32')
   expect(result.playback.period).toBeGreaterThanOrEqual(270)
   expect(result.playback.duration / result.playback.period).toBeCloseTo(1)
   expect(result.playback.distance / result.playback.duration).toBeGreaterThanOrEqual(.28)
@@ -697,7 +686,7 @@ test('Home cat plays a bounded elastic reaction without changing the original id
       width: image.naturalWidth, height: image.naturalHeight,
       duration: Number(animation.effect.getTiming().duration),
       iterations: animation.effect.getTiming().iterations,
-      slotWidth: image.clientWidth / 8, slotHeight: image.clientHeight,
+      slotWidth: image.clientWidth / 15, slotHeight: image.clientHeight,
       timing: getComputedStyle(image).animationTimingFunction,
       originalHidden: getComputedStyle(document.querySelector('.cat-sprite')!).display === 'none',
       groundBottom: document.querySelector('.cat-ground')!.getBoundingClientRect().bottom,
@@ -705,10 +694,10 @@ test('Home cat plays a bounded elastic reaction without changing the original id
     }
   }, undefined, { polling: 'raf' })).jsonValue()
   expect(playback).toMatchObject({
-    width: 1536, height: 96, duration: 630, iterations: 1,
+    width: 2880, height: 96, duration: 630, iterations: 1,
     slotWidth: 96, slotHeight: 48, originalHidden: true, surprise: true,
   })
-  expect(playback && playback.timing).toContain('steps(7')
+  expect(playback && playback.timing).toContain('steps(14')
   expect(playback && playback.groundBottom).toBeCloseTo(originalGround!.y + originalGround!.height)
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   expect(await track.boundingBox()).toEqual(originalTrack)
@@ -729,7 +718,7 @@ test('Home cat plays a bounded elastic reaction without changing the original id
       return ctx.getImageData(0, 0, 192, 96).data
     }
     const idle = pixels(atlas, 0)
-    const poses = Array.from({ length: 8 }, (_, i) => {
+    const poses = Array.from({ length: 15 }, (_, i) => {
       const data = pixels(strip, i * 192)
       let left = 192, right = 0, top = 96, bottom = 0, area = 0
       let eyeLeft = 192, eyeRight = 0, eyeTop = 96, eyeBottom = 0, eyeX = 0, eyeCount = 0
@@ -750,7 +739,7 @@ test('Home cat plays a bounded elastic reaction without changing the original id
     return poses
   })
   expect(frames[0]!.exactIdle).toBe(true)
-  expect(frames[7]!.exactIdle).toBe(true)
+  expect(frames[14]!.exactIdle).toBe(true)
   const idle = frames[0]!
   for (const frame of frames) {
     expect(frame.left).toBeGreaterThan(0)
@@ -765,13 +754,15 @@ test('Home cat plays a bounded elastic reaction without changing the original id
     expect(frame.eyeHeight / idle.eyeHeight).toBeLessThanOrEqual(1.15)
     expect(Math.abs(frame.eyeCenter - idle.eyeCenter)).toBeLessThanOrEqual(2)
   }
-  for (const index of [1, 6]) expect(Math.abs(frames[index]!.bottom - idle.bottom)).toBeLessThanOrEqual(1)
-  expect(frames[2]!.bottom).toBeLessThan(idle.bottom)
-  expect(frames[3]!.bottom).toBeLessThan(frames[2]!.bottom)
-  expect(frames[4]!.bottom).toBeLessThan(frames[3]!.bottom)
-  expect(frames[5]!.bottom).toBeGreaterThan(frames[4]!.bottom)
-  expect(frames[5]!.bottom).toBeLessThan(idle.bottom)
-  expect(idle.bottom - frames[4]!.bottom).toBe(26) // 13 CSS px
+  // The authored key poses remain every second frame, with intermediate
+  // poses filling their existing intervals; original contact/peak tests stay exact.
+  for (const index of [2, 12]) expect(Math.abs(frames[index]!.bottom - idle.bottom)).toBeLessThanOrEqual(1)
+  expect(frames[4]!.bottom).toBeLessThan(idle.bottom)
+  expect(frames[6]!.bottom).toBeLessThan(frames[4]!.bottom)
+  expect(frames[8]!.bottom).toBeLessThan(frames[6]!.bottom)
+  expect(frames[10]!.bottom).toBeGreaterThan(frames[8]!.bottom)
+  expect(frames[10]!.bottom).toBeLessThan(idle.bottom)
+  expect(idle.bottom - frames[8]!.bottom).toBe(26) // 13 CSS px
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await cat.click()
@@ -815,17 +806,23 @@ test('Home cat and yarn respond directly and long-press dragging stays inside th
   await ball.hover()
   await page.mouse.down()
   await expect(ball).toHaveClass(/is-dragging/)
-  await page.mouse.move(lane.x + lane.width + 50, moved.y + 6)
+  await page.mouse.move(lane.x + lane.width + 50, lane.y - 50)
   const right = (await ballTrack.boundingBox())!
+  const lifted = (await scene.locator('.cat-ball').boundingBox())!
   expect(right.x).toBeGreaterThan(moved.x)
   expect(right.x + right.width).toBeLessThanOrEqual(lane.x + lane.width)
-  await page.mouse.move(lane.x - 40, moved.y + 6)
+  expect(lifted.y).toBeCloseTo(lane.y, 0)
+  expect(lifted.y).toBeLessThan(right.y)
+  expect((await ball.boundingBox())!.y + 4).toBeCloseTo(lifted.y, 0)
+  expect((await scene.locator('.cat-ball-ground').boundingBox())!.y).toBeGreaterThan(lifted.y + lifted.height)
+  await page.mouse.move(lane.x - 40, lane.y - 50)
   const left = (await ballTrack.boundingBox())!
   expect(left.x).toBeLessThan(moved.x)
   expect(left.x).toBeGreaterThanOrEqual(lane.x)
   await page.mouse.up()
   await expect(ball).not.toHaveClass(/is-dragging/)
   expect((await ballTrack.boundingBox())!.x).toBe(left.x)
+  expect((await scene.locator('.cat-ball').boundingBox())!.y).toBeCloseTo(left.y, 0)
   expect(await scene.getAttribute('data-pose')).toBe('static')
   expect(await scene.boundingBox()).toEqual(lane)
   expect(await catTrack.boundingBox()).toEqual(initialCat)
@@ -849,6 +846,47 @@ test('Home cat and yarn respond directly and long-press dragging stays inside th
   await expect(scene).toHaveAttribute('data-pose', 'teasing')
 })
 
+test('Home yarn can be lifted and thrown within its lane with a fixed floor shadow', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const ball = stage.getByRole('button', { name: /^毛线球：/ })
+  const track = stage.locator('.cat-ball-track')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  const bounds = (await stage.boundingBox())!
+  await ball.hover()
+  await page.mouse.down()
+  await expect(ball).toHaveClass(/is-dragging/)
+  await page.mouse.move(bounds.x + 180, bounds.y - 40)
+  const lifted = (await stage.locator('.cat-ball').boundingBox())!
+  expect(lifted.y).toBeCloseTo(bounds.y, 0)
+  const grounded = (await track.boundingBox())!
+  expect(lifted.x).toBeCloseTo(grounded.x, 0)
+  const shadow = (await stage.locator('.cat-ball-ground').boundingBox())!
+  expect(shadow.y + shadow.height).toBeCloseTo(grounded.y + grounded.height, 0)
+  await ball.evaluate(button => {
+    button.addEventListener('pointerup', () => {
+      const stage = button.closest('.home-cat')!
+      const animation = stage.querySelector('.cat-ball-lift')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
+      const heights = animation?.getKeyframes().map(f => new DOMMatrixReadOnly(String(f.transform)).m42)
+      stage.setAttribute('data-test-drop-heights', JSON.stringify(heights ?? []))
+    }, { once: true })
+  })
+  await page.mouse.up()
+  await expect(stage).toHaveAttribute('data-test-drop-heights', /\[/)
+  const heights = JSON.parse((await stage.getAttribute('data-test-drop-heights'))!) as number[]
+  expect(heights).toHaveLength(4)
+  expect(heights[0]).toBeCloseTo(lifted.y - grounded.y, 0)
+  expect(heights[1]).toBe(0)
+  expect(heights[2]).toBeLessThan(0)
+  expect(heights[3]).toBe(0)
+  await expect.poll(async () => (await stage.locator('.cat-ball').boundingBox())!.y).toBeCloseTo(grounded.y, 0)
+  expect((await track.boundingBox())!.x).toBeCloseTo(grounded.x, 0)
+  await expect(ball).not.toHaveClass(/is-dragging/)
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+})
+
 test('Home cat chases the ball when clicked in normal motion', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -860,22 +898,28 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
   await scene.evaluate(el => {
     let catchAt: number | undefined
     let catchX = 0
+    let lastPose = el.getAttribute('data-pose')
+    let catches = 0
     const track = el.querySelector('.cat-track')!
     const observer = new MutationObserver(() => {
       const pose = el.getAttribute('data-pose')
+      if (pose === 'yarn-chase' && pose !== lastPose) {
+        catches++
+        el.setAttribute('data-test-catch-count', String(catches))
+      }
+      lastPose = pose
       if (pose === 'yarn-chase' && catchAt === undefined) {
         catchAt = performance.now()
         catchX = track.getBoundingClientRect().x
-        const stars = el.querySelector<HTMLImageElement>('.cat-catch-stars')!
-        el.setAttribute('data-test-catch-stars', String(stars.complete && stars.naturalWidth > 0
-          && getComputedStyle(stars).display !== 'none' && getComputedStyle(stars).pointerEvents === 'none'))
-      } else if (catchAt !== undefined && pose !== 'yarn-chase') {
+        el.setAttribute('data-test-catch-effects', String(Array.from(el.querySelectorAll('.cat-effect'))
+          .filter(accent => getComputedStyle(accent).display !== 'none').length))
+      } else if (catchAt !== undefined && pose !== 'yarn-chase' && !el.hasAttribute('data-test-landing-ms')) {
         el.setAttribute('data-test-landing-ms', String(performance.now() - catchAt))
         el.setAttribute('data-test-landing-pose', pose ?? '')
         el.setAttribute('data-test-landing-dx', String(Math.abs(track.getBoundingClientRect().x - catchX)))
         el.setAttribute('data-test-landing-embedded', String(el.hasAttribute('data-embedded-yarn')))
-        observer.disconnect()
       }
+      if (catches > 0 && pose === 'idle') observer.disconnect()
     })
     observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
   })
@@ -888,8 +932,12 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
   await expect(scene).toHaveAttribute('data-test-landing-pose', 'crouch')
   expect(Number(await scene.getAttribute('data-test-landing-dx'))).toBeLessThan(1)
   await expect(scene).toHaveAttribute('data-test-landing-embedded', 'false')
-  await expect(scene).toHaveAttribute('data-test-catch-stars', 'true')
-  await expect(scene.locator('.cat-catch-stars')).toBeHidden()
+  await expect(scene).toHaveAttribute('data-test-catch-effects', '0')
+  await expect(scene.locator('.cat-catch-stars')).toHaveCount(0)
+  // The deterministic .1 seed selects no follow-up, so direct play ends
+  // naturally after the first chase instead of looping through three.
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(scene).toHaveAttribute('data-test-catch-count', '1')
 })
 
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {

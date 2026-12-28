@@ -5,14 +5,11 @@ import { NButton, NIcon, NPopover } from 'naive-ui'
 import { BallFootball, Fish, HandMove, Paw } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import walkUrl from './cat-assets/walk-smooth.webp'
-import runUrl from './cat-assets/run.png'
-import sprintUrl from './cat-assets/sprint.webp'
+import runUrl from './cat-assets/run-smooth.webp'
+import sprintUrl from './cat-assets/sprint-smooth.webp'
 import feedUrl from './cat-assets/feed.png'
 import turnUrl from './cat-assets/turn.webp'
-import reactionUrl from './cat-assets/reaction.webp'
-import sprintDustUrl from './cat-assets/sprint-dust.svg'
-import sprintSpeedUrl from './cat-assets/sprint-speed.svg'
-import catchStarsUrl from './cat-assets/catch-stars.svg'
+import reactionUrl from './cat-assets/reaction-smooth.webp'
 import reactionSurpriseUrl from './cat-assets/reaction-surprise.svg'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
@@ -80,7 +77,7 @@ let reduced: MediaQueryList | undefined
 let visible = false
 let scene: CatMotion | undefined
 let feedHold: { pointerId: number; controller: AbortController } | undefined
-let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; timer: number } | undefined
+let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
 
 function releaseFeed() {
   const hold = feedHold
@@ -121,10 +118,15 @@ function clearBallGesture() {
   if (gesture.element.hasPointerCapture(gesture.pointerId)) gesture.element.releasePointerCapture(gesture.pointerId)
 }
 
+function settleBall() {
+  const drop = suspend()
+  if (drop < -.5 && active() && !reduced?.matches && scene && scene.limit >= 20) start(scene, null, drop)
+  else syncActivity()
+}
+
 function cancelBall() {
   if (!ballGesture) return
-  clearBallGesture()
-  syncActivity()
+  settleBall()
 }
 
 function pressBall(event: PointerEvent) {
@@ -132,8 +134,11 @@ function pressBall(event: PointerEvent) {
   const element = event.currentTarget
   element.setPointerCapture(event.pointerId)
   // Direct manipulation owns the lane until the pointer is released.
-  suspend()
-  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, center: scene.ball, timer: 0 }
+  const drop = suspend()
+  // Grabbing a ball during a bounce freezes it at that height, rather than
+  // pulling it to the floor before the long press threshold.
+  const lift = scene.setBallLift(-drop)
+  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, center: scene.ball, lift, timer: 0 }
   ballGesture = gesture
   gesture.timer = window.setTimeout(() => {
     if (ballGesture !== gesture || !active()) return
@@ -145,8 +150,9 @@ function moveBall(event: PointerEvent) {
   const gesture = ballGesture
   if (!gesture || gesture.pointerId !== event.pointerId || !scene) return
   const dx = event.clientX - gesture.x
-  if (ballDragging.value) scene.placeBall(gesture.center + dx)
-  else if (Math.hypot(dx, event.clientY - gesture.y) > ballMoveTolerance) cancelBall()
+  const dy = event.clientY - gesture.y
+  if (ballDragging.value) scene.placeBall(gesture.center + dx, gesture.lift - dy)
+  else if (Math.hypot(dx, dy) > ballMoveTolerance) cancelBall()
 }
 
 function endBall(event: PointerEvent) {
@@ -157,7 +163,7 @@ function endBall(event: PointerEvent) {
   if (dragged) moveBall(event)
   clearBallGesture()
   if (tap) runInteraction('tease')
-  else syncActivity()
+  else settleBall()
 }
 
 function cancelBallPointer(event: PointerEvent) {
@@ -174,6 +180,13 @@ function nudgeBall(direction: -1 | 1) {
   suspend()
   scene.placeBall(scene.ball + direction * 24)
   syncActivity()
+}
+
+function nudgeBallHeight(direction: -1 | 1) {
+  if (!scene || !active()) return
+  const drop = suspend()
+  scene.setBallLift(-drop + direction * 12)
+  settleBall()
 }
 
 function cancelPointerInteractions() {
@@ -282,8 +295,6 @@ onBeforeUnmount(() => {
       <div ref="cat" class="cat-track">
         <div class="cat-ground" :class="{ 'is-reaction-ready': reactionReady }" aria-hidden="true" />
         <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
-          <img class="cat-effect cat-dust" :src="sprintDustUrl" alt="" draggable="false" />
-          <img class="cat-effect cat-speed-lines" :src="sprintSpeedUrl" alt="" draggable="false" />
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
           <div class="cat-walk">
@@ -304,20 +315,20 @@ onBeforeUnmount(() => {
           <div class="cat-feed">
             <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
           </div>
-          <img class="cat-effect cat-catch-stars" :src="catchStarsUrl" alt="" draggable="false" />
           <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
         </div>
         <button type="button" class="cat-hit" :aria-label="t('home.cat_pet_direct')" @click="runInteraction('pet')" />
       </div>
       <div ref="yarn" class="cat-ball-track">
         <div class="cat-ball-ground" aria-hidden="true" />
-        <div ref="yarnArt" class="cat-ball-lift" aria-hidden="true">
+        <div ref="yarnArt" class="cat-ball-lift">
           <img class="cat-ball" :src="yarnUrl" width="13" height="13" alt="" draggable="false" />
+          <button type="button" class="cat-ball-hit" :class="{ 'is-dragging': ballDragging }" :aria-label="t('home.cat_ball_direct')"
+            @pointerdown="pressBall" @pointermove="moveBall" @pointerup="endBall" @pointercancel="cancelBallPointer"
+            @lostpointercapture="cancelBallPointer" @click="clickBall" @contextmenu.prevent
+            @keydown.left.prevent="nudgeBall(-1)" @keydown.right.prevent="nudgeBall(1)"
+            @keydown.up.prevent="nudgeBallHeight(1)" @keydown.down.prevent="nudgeBallHeight(-1)" />
         </div>
-        <button type="button" class="cat-ball-hit" :class="{ 'is-dragging': ballDragging }" :aria-label="t('home.cat_ball_direct')"
-          @pointerdown="pressBall" @pointermove="moveBall" @pointerup="endBall" @pointercancel="cancelBallPointer"
-          @lostpointercapture="cancelBallPointer" @click="clickBall" @contextmenu.prevent
-          @keydown.left.prevent="nudgeBall(-1)" @keydown.right.prevent="nudgeBall(1)" />
       </div>
       <div ref="bowl" class="cat-bowl-track" aria-hidden="true">
         <img class="cat-kibble" :src="bowlUrl" alt="" draggable="false" />
@@ -380,8 +391,8 @@ onBeforeUnmount(() => {
 .cat-drawing { position: absolute; bottom: 0; left: 50%; translate: -50%; width: 96px; height: 48px; transform-origin: bottom center; scale: var(--cat-scale, 1); }
 .home-cat[data-facing='left'] .cat-drawing { transform: scaleX(-1); }
 
-/* Retro accents remain inside the same 96×48 drawing. They are decorative,
-   inherit the cat's facing, and exist visually only in their owning pose. */
+/* Keep a subtle contact shadow and brief interaction feedback. Running
+   itself is intentionally unadorned. */
 .cat-ground {
   position: absolute;
   bottom: calc(.1px * var(--cat-scale, 1));
@@ -396,23 +407,8 @@ onBeforeUnmount(() => {
 }
 :global([data-theme='dark'] .cat-ground) { background: #080808; opacity: .55; }
 .cat-effect { display: none; position: absolute; pointer-events: none; }
-.cat-dust { left: 1px; bottom: .6px; width: 19px; height: auto; }
-.cat-speed-lines { left: 1px; top: 25px; width: 18px; height: auto; }
-.cat-catch-stars { right: 4px; top: 3px; width: 20px; height: auto; }
 .cat-surprise { right: 14px; top: 4px; width: 13px; height: auto; }
 @media (prefers-reduced-motion: no-preference) {
-  .home-cat[data-pose='sprint'] .cat-dust {
-    display: block;
-    animation: cat-dust var(--cat-period) ease-out infinite;
-  }
-  .home-cat[data-pose='sprint'] .cat-speed-lines {
-    display: block;
-    animation: cat-speed-lines .18s linear infinite;
-  }
-  .home-cat[data-pose='yarn-chase'] .cat-catch-stars {
-    display: block;
-    animation: cat-stars .12s ease-out both;
-  }
   .home-cat[data-pose='petting'] .reaction-ready .cat-surprise {
     display: block;
     animation: cat-surprise .18s ease-out both;
@@ -420,21 +416,6 @@ onBeforeUnmount(() => {
   .home-cat[data-pose='petting'] .cat-ground.is-reaction-ready {
     animation: cat-ground-reaction var(--cat-reaction) ease-in-out both;
   }
-}
-@keyframes cat-dust {
-  0% { opacity: 0; transform: translateX(2px) scale(.75); }
-  22% { opacity: .9; transform: none; }
-  100% { opacity: 0; transform: translateX(-1px) scale(1.08); }
-}
-@keyframes cat-speed-lines {
-  0% { opacity: 0; transform: translateX(2px); }
-  38% { opacity: .9; transform: none; }
-  100% { opacity: 0; transform: translateX(-2px); }
-}
-@keyframes cat-stars {
-  from { opacity: 0; transform: scale(.7); }
-  35%, 85% { opacity: 1; transform: none; }
-  to { opacity: .75; transform: scale(1.06); }
 }
 @keyframes cat-surprise {
   from { opacity: 0; transform: scale(.7); }
@@ -504,7 +485,7 @@ onBeforeUnmount(() => {
   width: auto;
   max-width: none;
   height: 48px;
-  animation: cat-run-loop var(--cat-period) steps(16) infinite;
+  animation: cat-run-loop var(--cat-period) steps(32) infinite;
 }
 @keyframes cat-run-loop { from { transform: translateX(0); } to { transform: translateX(-100%); } }
 
@@ -622,7 +603,7 @@ onBeforeUnmount(() => {
   .home-cat[data-pose='petting'] .reaction-ready::after { display: none; }
   .home-cat[data-pose='petting'] .reaction-ready .cat-reaction { display: block; }
   .home-cat[data-pose='petting'] .reaction-ready .cat-reaction img {
-    animation: cat-reaction-strip var(--cat-reaction) steps(7) both;
+    animation: cat-reaction-strip var(--cat-reaction) steps(14) both;
   }
 }
 @keyframes cat-reaction-strip { from { transform: translateX(0); } to { transform: translateX(calc(96px - 100%)); } }

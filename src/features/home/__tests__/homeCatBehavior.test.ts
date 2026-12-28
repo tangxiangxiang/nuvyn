@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import frames from '../cat-assets/frames.json'
 import {
-  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, planChase, planYarnPose,
+  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planChase, planYarnPose,
   planStride, spriteFor, yarnAnchor, type CatPose, type YarnPose,
 } from '../homeCatBehavior'
 
@@ -147,6 +147,11 @@ describe('Home cat behavior', () => {
       }
     }
     expect(planChase(12, 23, 1, 78)).toBeUndefined()
+  })
+
+  it('finishes a direct chase or follows with one different action, never another chase', () => {
+    expect([0, .54, .55, .77, .78, .90, .91, .99].map(seed => chooseYarnFollowup(() => seed)))
+      .toEqual([undefined, undefined, 'tap', 'tap', 'roll', 'roll', 'carry', 'carry'])
   })
 
   it('keeps every yarn pose eligible and prefers the closest reachable embedded anchor', () => {

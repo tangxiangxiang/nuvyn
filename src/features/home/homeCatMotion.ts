@@ -171,6 +171,10 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
 
   function dropYarn(dy: number, signal: AbortSignal) {
     const { frames, duration } = planYarnDrop(dy)
+    // A dragged ball is held with an inline height. The landing owns its
+    // transform from this point; when the animation ends it rests at zero.
+    altitude = 0
+    yarnArt.style.transform = ''
     return animateYarnHeight(frames, duration, signal, 'linear')
   }
 
@@ -207,17 +211,26 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
   function reset() {
     const dy = revealYarn() || altitude
     altitude = 0
+    yarnArt.style.transform = ''
     delete stage.dataset.bowl
     delete stage.dataset.food
     pose('static')
     return dy
   }
 
-  function placeBall(center: number) {
+  function setBallLift(lift: number) {
+    const height = clampCatPosition(lift, Math.max(0, stage.clientHeight - yarn.offsetHeight))
+    altitude = height ? -height : 0
+    yarnArt.style.transform = height ? `translateY(${altitude}px)` : ''
+    return height
+  }
+
+  function placeBall(center: number, lift = 0) {
     // Keep the leading paws able to reach the ball at either end of the lane.
     const tap = yarnAnchor('yarn-tap').x
     const edge = limit(cat) >= 20 ? Math.min(tap, 96 - tap) : yarn.offsetWidth / 2
     place(yarn, Math.max(edge, Math.min(center, width - edge)) - yarnRadius)
+    setBallLift(lift)
   }
 
   resize(true)
@@ -227,7 +240,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     get x() { return offset(cat) },
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
-    resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall,
+    resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall, setBallLift,
     showBowl: (position: number, food: CatFood) => {
       place(bowl, position)
       stage.dataset.food = food

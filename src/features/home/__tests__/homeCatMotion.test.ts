@@ -96,6 +96,28 @@ describe('Home cat motion ownership', () => {
     expect(parseFloat(art.el.style.rotate)).toBeCloseTo((previous - 187 / 6.5 * 180 / Math.PI) % 360)
   })
 
+  it('clamps a lifted ball inside the stage and hands its exact height to the landing', () => {
+    const stage = document.createElement('div')
+    Object.defineProperties(stage, { clientWidth: { value: 500 }, clientHeight: { value: 48 } })
+    const track = (width: number, height: number) => {
+      const el = document.createElement('div')
+      el.style.transform = 'none'
+      Object.defineProperties(el, { offsetWidth: { value: width }, offsetHeight: { value: height } })
+      return el
+    }
+    const yarn = track(13, 13)
+    const art = track(13, 13)
+    const scene = createCatMotion({ stage, cat: track(96, 48), yarn, yarnArt: art, bowl: track(22, 13) })
+    scene.placeBall(250, 100)
+    expect(yarn.style.transform).toBe('translateX(243.5px)')
+    expect(art.style.transform).toBe('translateY(-35px)')
+    expect(scene.reset()).toBe(-35)
+    expect(art.style.transform).toBe('')
+    scene.setBallLift(-10)
+    expect(art.style.transform).toBe('')
+    expect(scene.reset()).toBe(0)
+  })
+
   it('shows the bowl only while feeding and clears it on reset', async () => {
     const { stage, scene } = setup()
     const owner = new AbortController()

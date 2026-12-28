@@ -1,5 +1,5 @@
 import {
-  chooseCatAction, chooseCatTarget, chooseYarnAction, planChase, planStride, planYarnPose, randomBetween,
+  chooseCatAction, chooseCatTarget, chooseYarnAction, chooseYarnFollowup, planChase, planStride, planYarnPose, randomBetween,
   yarnAnchor, type CatAction, type CatInteraction, type YarnAction, type YarnPose,
 } from './homeCatBehavior'
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
@@ -168,11 +168,16 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
     await pause(780, signal)
     return
   }
-  for (let round = 0; round < 3; round++) {
-    signal.throwIfAborted()
-    await playYarn(scene, 'chase', signal)
+  await playYarn(scene, 'chase', signal)
+  signal.throwIfAborted()
+  scene.pose('crouch')
+  await pause(randomBetween(350, 650), signal)
+  signal.throwIfAborted()
+  const followup = chooseYarnFollowup()
+  if (followup) {
+    await playYarn(scene, followup, signal)
     signal.throwIfAborted()
     scene.pose('crouch')
-    await pause(360, signal)
+    await pause(randomBetween(250, 450), signal)
   }
 }
