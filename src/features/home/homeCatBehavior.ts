@@ -86,6 +86,24 @@ export function planYarnPose(ballCenter: number, actor: number, actorWidth: numb
   return right.score <= left.score ? right : left
 }
 
+/** Project a held dish onto a reachable mouth anchor. On very narrow lanes
+ * the two facing ranges may not overlap; keep the dish in the nearest range
+ * rather than moving it again after release. */
+export function planBowlServing(pointer: number, actor: number, width: number, limit: number) {
+  const actorWidth = Math.min(96, width)
+  const mouth = 67 * actorWidth / 96
+  const edge = actorWidth - mouth
+  const choice = (direction: CatDirection, anchor: number) => {
+    const target = clampCatPosition(pointer - anchor, limit)
+    const center = target + anchor
+    return { direction, anchor, target, center, error: Math.abs(center - pointer) }
+  }
+  const left = choice(-1, edge)
+  const right = choice(1, mouth)
+  if (Math.abs(left.error - right.error) > 1e-6) return left.error < right.error ? left : right
+  return Math.abs(left.target - actor) < Math.abs(right.target - actor) ? left : right
+}
+
 /** At the end of the lane, bat the ball back past the paws and turn after it.
  * The ball then travels farther than the cat by the distance between paws. */
 export function planChase(x: number, limit: number, facing: CatDirection, ball: number, random = Math.random) {

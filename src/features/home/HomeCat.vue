@@ -40,6 +40,7 @@ const actionButtons = ref<HTMLElement | null>(null)
 const expanded = ref(false)
 const ballDragging = ref(false)
 const catDragging = ref(false)
+const feedDragging = ref(false)
 const ballHoldMs = 350
 const ballMoveTolerance = 8
 
@@ -81,13 +82,14 @@ let intersection: IntersectionObserver | undefined
 let reduced: MediaQueryList | undefined
 let visible = false
 let scene: CatMotion | undefined
-let feedHold: { pointerId: number; controller: AbortController } | undefined
+let feedHold: { pointerId: number; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
 let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
 
 function releaseFeed() {
   const hold = feedHold
   feedHold = undefined
+  feedDragging.value = false
   hold?.controller.abort()
 }
 
@@ -102,13 +104,31 @@ function cancelFeed() {
 function pressFeed(event: PointerEvent) {
   if (!event.isPrimary || event.button !== 0 || !active() || !scene || feedHold) return
   const drop = suspend()
-  feedHold = { pointerId: event.pointerId, controller: new AbortController() }
+  feedHold = { pointerId: event.pointerId, controller: new AbortController(), x: event.clientX, y: event.clientY, dragged: false }
   start(scene, 'feed', drop)
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.setPointerCapture(event.pointerId)
 }
 
+function moveFeed(event: PointerEvent) {
+  const hold = feedHold
+  if (!hold || hold.pointerId !== event.pointerId || !scene || !stage.value || !active()) return
+  if (!hold.dragged && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) < ballMoveTolerance) return
+  hold.dragged = true
+  // Keep the captured button mounted, but don't let its popover obscure
+  // the bowl while the pointer is dragging across the stage.
+  feedDragging.value = true
+  const bounds = stage.value.getBoundingClientRect()
+  scene.moveHeldBowl(event.clientX - bounds.left, event.clientY - bounds.top)
+}
+
 function endFeed(event: PointerEvent) {
-  if (feedHold?.pointerId === event.pointerId) releaseFeed()
+  if (feedHold?.pointerId !== event.pointerId) return
+  const dragged = feedHold.dragged
+  if (dragged) moveFeed(event)
+  releaseFeed()
+  // A drag leaves the popover and serves in the stage; close it on release
+  // so the falling dish stays visible. A normal click keeps it expanded.
+  if (dragged) expanded.value = false
 }
 
 function cancelFeedPointer(event: PointerEvent) {
@@ -449,7 +469,7 @@ onBeforeUnmount(() => {
         :show="expanded"
         :animated="false"
         :show-arrow="false"
-        :style="{ padding: '4px' }"
+        :style="{ padding: '4px', opacity: feedDragging ? 0 : 1 }"
         @clickoutside="onPopoverOutside"
         @update:show="value => { if (!value) closeControls() }"
       >
@@ -467,6 +487,7 @@ onBeforeUnmount(() => {
             :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
             :data-active="interaction === action" @click="clickAction(action, $event)"
             @pointerdown="action === 'feed' && pressFeed($event)"
+            @pointermove="action === 'feed' && moveFeed($event)"
             @pointerup="endFeed" @pointercancel="cancelFeedPointer" @lostpointercapture="cancelFeedPointer">
             <template #icon><NIcon :component="icon" :size="18" aria-hidden="true" /></template>
             {{ t(`home.cat_${action}`) }}

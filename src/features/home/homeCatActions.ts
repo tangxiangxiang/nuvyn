@@ -154,9 +154,14 @@ export async function interact(scene: CatMotion, action: CatInteraction, station
       await pause(stationary ? 200 : 440, signal)
     }
     signal.throwIfAborted()
+    // Use the final preview position, not the initial serving point: the
+    // held bowl may have moved to the opposite side of the kitten.
+    const serving = scene.bowlTarget()
+    scene.orient(serving.direction)
     await scene.landBowl(stationary, signal)
     signal.throwIfAborted()
-    if (!stationary) await scene.travel(target, false, signal)
+    if (!stationary) await scene.travel(serving.target, false, signal)
+    else scene.placeCat(serving.target, 0)
     signal.throwIfAborted()
     scene.pose('eating')
     await pause(stationary ? 650 : mealDuration, signal)

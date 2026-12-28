@@ -1224,6 +1224,54 @@ test('Home cat turns through five grounded frames without shifting its track', a
   await expect(scene).not.toHaveAttribute('data-turn-from')
 })
 
+test('Home cat tracks a dragged suspended food bowl and lands at the final serving position', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const scene = page.locator('.home-cat')
+  const cat = scene.locator('.cat-track')
+  const bowl = scene.locator('.cat-bowl-track')
+  const lane = (await scene.boundingBox())!
+  // Start at the middle so both directions can be exercised.
+  await scene.getByRole('button', { name: '抚摸小猫', exact: true }).focus()
+  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight')
+  const original = (await cat.boundingBox())!
+  await page.getByRole('button', { name: '互动选项' }).click()
+  const fish = page.getByRole('button', { name: '喂食', exact: true })
+  await fish.hover()
+  await page.mouse.down()
+  await expect(scene).toHaveAttribute('data-pose', 'begging')
+  await page.mouse.move(lane.x + lane.width - 50, lane.y - 20)
+  await expect(scene).toHaveAttribute('data-facing', 'right')
+  const right = (await bowl.boundingBox())!
+  expect(right.x + right.width / 2).toBeCloseTo(lane.x + lane.width - 50, 0)
+  expect(right.y).toBeCloseTo(lane.y, 0)
+  await page.mouse.move(lane.x + 60, lane.y + lane.height - 2)
+  await expect(scene).toHaveAttribute('data-facing', 'left')
+  const left = (await bowl.boundingBox())!
+  expect(left.x + left.width / 2).toBeCloseTo(lane.x + 60, 0)
+  expect(left.y + left.height).toBeCloseTo(lane.y + lane.height - 3, 0)
+  expect(await cat.boundingBox()).toEqual(original)
+  await expect.poll(() => fish.evaluate(button => {
+    for (let el: Element | null = button; el; el = el.parentElement) {
+      if (getComputedStyle(el).opacity === '0') return true
+    }
+    return false
+  })).toBe(true)
+  await scene.screenshot({ path: testInfo.outputPath('food-bowl-follow-left.png') })
+  await page.mouse.up()
+  await expect(page.getByRole('button', { name: '互动选项' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(scene).toHaveAttribute('data-pose', 'eating')
+  const grounded = (await bowl.boundingBox())!
+  const arrived = (await cat.boundingBox())!
+  expect(grounded.x).toBeCloseTo(left.x, 0)
+  expect(grounded.y + grounded.height).toBeCloseTo(lane.y + lane.height, 0)
+  expect(arrived.x + 29).toBeCloseTo(grounded.x + grounded.width / 2, 0)
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(bowl).toBeHidden()
+})
+
 for (const cancellations of [['pointercancel', 'lostpointercapture'], ['escape', 'blur']] as const) {
   test(`Home cat cancels held feeding without leaving a bowl or a queued serving (${cancellations.join(', ')})`, async ({ page }) => {
     // A stationary actor makes cancellation observable without waiting for the

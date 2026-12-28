@@ -1,4 +1,4 @@
-import { clampCatPosition, planStride, spriteFor, yarnAnchor, type CatDirection, type CatPose, type YarnPose } from './homeCatBehavior'
+import { clampCatPosition, planBowlServing, planStride, spriteFor, yarnAnchor, type CatDirection, type CatPose, type YarnPose } from './homeCatBehavior'
 
 export interface CatElements {
   stage: HTMLElement
@@ -85,6 +85,7 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
   let embedded: YarnPose | undefined
   let altitude = 0
   let bowlLift = 0
+  let bowlCenter = 0
   const limit = (el: HTMLElement) => Math.max(0, width - el.offsetWidth)
   const place = (el: HTMLElement, x: number) => { el.style.transform = translate(clampCatPosition(x, limit(el))) }
 
@@ -278,13 +279,37 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     pose('idle')
   }
 
+  const bowlWidth = () => Math.min(22, width * .25)
+
+  function setBowlLift(lift: number) {
+    bowlLift = clampCatPosition(lift, Math.max(0, stage.clientHeight - bowl.offsetHeight))
+    bowl.style.translate = `0 ${-bowlLift}px`
+  }
+
   function showBowl(position: number, food: CatFood) {
-    place(bowl, position)
+    const left = clampCatPosition(position, Math.max(0, width - bowlWidth()))
+    bowlCenter = left + bowlWidth() / 2
+    place(bowl, left)
     stage.dataset.food = food
     stage.dataset.bowl = 'true'
-    // The bowl stays within the existing lane while held in mid-air.
-    bowlLift = Math.max(0, Math.min(22, stage.clientHeight - bowl.offsetHeight))
-    bowl.style.translate = `0 ${-bowlLift}px`
+    setBowlLift(22)
+  }
+
+  function bowlTarget() {
+    return planBowlServing(bowlCenter, offset(cat), width, limit(cat))
+  }
+
+  function moveHeldBowl(x: number, y: number) {
+    if (!stage.dataset.bowl || stage.dataset.pose !== 'begging') return
+    const origin = offset(cat)
+    const plan = planBowlServing(x, origin, width, limit(cat))
+    bowlCenter = plan.center
+    place(bowl, bowlCenter - bowlWidth() / 2)
+    // Follow the pointer's center, but never pass through the floor or the
+    // top of the existing lane. A held dish always has a tiny clearance.
+    setBowlLift(Math.max(3, stage.clientHeight - bowl.offsetHeight / 2 - y))
+    // A pointer exactly above the head need not flip the drawing back/forth.
+    if (Math.abs(bowlCenter - origin - cat.offsetWidth / 2) > 4) orient(plan.direction)
   }
 
   async function landBowl(stationary: boolean, signal: AbortSignal) {
@@ -314,7 +339,7 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
     resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall, setBallLift,
-    setCatLift, placeCat, landCat, showBowl, landBowl, hideBowl,
+    setCatLift, placeCat, landCat, showBowl, moveHeldBowl, bowlTarget, landBowl, hideBowl,
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),

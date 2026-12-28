@@ -171,3 +171,14 @@ frame; a delayed JavaScript pose handoff can no longer cause a stationary
 actor to keep running. The actual gait speeds, source art, and authored frame
 count have not changed. The fallback gait and carried-yarn paw motion use the
 same bound.
+
+While the feed button is held, moving the captured pointer drags the suspended
+dish horizontally and vertically within the lane. The kitten stays at its
+current position and faces the dish. The dish's X range is projected onto
+reachable mouth anchors (including narrow lanes); releasing drops from the
+actual held height and approaches the final serving point, not the original
+preview. During a drag the open menu is visually suppressed while pointer capture
+is retained, and closes on release so the bowl remains visible. A click without
+movement retains the original placement and open menu. Reduced
+motion settles and positions the kitten immediately. Cancelling the gesture
+removes the dish without serving.

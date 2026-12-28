@@ -280,6 +280,63 @@ describe('Home cat motion ownership', () => {
     await pet
   })
 
+  it('moves the held food bowl with the pointer, reverses the kitten and serves at the final point', () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene, bowl, cat } = setup()
+    Object.defineProperty(cat, 'offsetWidth', { value: 96 })
+    Object.defineProperty(bowl, 'offsetWidth', { value: 22 })
+    cat.style.transform = 'translateX(200px)'
+    scene.pose('begging')
+    scene.showBowl(280, 'fish')
+    scene.moveHeldBowl(430, -80)
+    expect(stage.dataset.facing).toBe('right')
+    expect(bowl.style.transform).toBe('translateX(419px)')
+    expect(bowl.style.translate).toBe('0 -34px')
+    scene.moveHeldBowl(60, 90)
+    expect(stage.dataset.facing).toBe('left')
+    expect(bowl.style.transform).toBe('translateX(49px)')
+    expect(bowl.style.translate).toBe('0 -3px')
+    const serving = scene.bowlTarget()
+    expect(serving.target).toBe(31)
+    expect(serving.anchor + serving.target).toBe(60)
+    expect(stage.dataset.food).toBe('fish')
+    scene.reset()
+    scene.moveHeldBowl(400, 0)
+    expect(stage.dataset.bowl).toBeUndefined()
+    expect(bowl.style.translate).toBe('')
+  })
+
+  it('uses the final dragged bowl position when releasing a reduced-motion feeding', async () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene, bowl, cat } = setup()
+    Object.defineProperty(cat, 'offsetWidth', { value: 96 })
+    Object.defineProperty(bowl, 'offsetWidth', { value: 22 })
+    const owner = new AbortController()
+    const held = new AbortController()
+    const feeding = interact(scene, 'feed', true, owner.signal, held.signal)
+    scene.moveHeldBowl(320, 10)
+    expect(stage.dataset.pose).toBe('begging')
+    const serving = scene.bowlTarget()
+    held.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stage.dataset.pose).toBe('eating')
+    expect(scene.x).toBe(serving.target)
+    expect(scene.direction).toBe(serving.direction)
+    expect(bowl.style.translate).toBe('')
+    expect(bowl.style.transform).toBe('translateX(309px)')
+    await vi.runAllTimersAsync()
+    await feeding
+    expect(stage.dataset.bowl).toBeUndefined()
+  })
+
   it('drops the bowl vertically without moving its horizontal serving position', async () => {
     const { stage, scene, bowl } = setup()
     const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))

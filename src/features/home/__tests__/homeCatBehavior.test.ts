@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import frames from '../cat-assets/frames.json'
 import {
-  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planChase, planYarnPose,
+  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planBowlServing, planChase, planYarnPose,
   planStride, spriteFor, yarnAnchor, type CatPose, type YarnPose,
 } from '../homeCatBehavior'
 
@@ -44,6 +44,27 @@ describe('Home cat behavior', () => {
         expect(y).toBeLessThan(48 - 6.5)
       }
     }
+  })
+
+  it('projects a held dish into the reachable mouth ranges even on a short lane', () => {
+    for (const width of [40, 96, 110, 133, 180, 500]) {
+      const actorWidth = Math.min(width, 96)
+      const limit = Math.max(0, width - actorWidth)
+      for (const actor of [0, limit / 2, limit]) {
+        for (const pointer of [-30, 0, width / 2, width, width + 30]) {
+          const plan = planBowlServing(pointer, actor, width, limit)
+          expect(plan.target).toBeGreaterThanOrEqual(0)
+          expect(plan.target).toBeLessThanOrEqual(limit)
+          expect(plan.center).toBeGreaterThanOrEqual(0)
+          expect(plan.center).toBeLessThanOrEqual(width)
+          expect(plan.target + plan.anchor).toBeCloseTo(plan.center)
+          expect(plan.anchor).toBeCloseTo((plan.direction === 1 ? 67 : 29) * actorWidth / 96)
+        }
+      }
+    }
+    expect(planBowlServing(60, 200, 500, 404).direction).toBe(-1)
+    expect(planBowlServing(440, 200, 500, 404).direction).toBe(1)
+    expect(planBowlServing(260, 200, 500, 404).center).toBe(260)
   })
 
   it('times both gaits to finish on a full cycle and keeps a faster run cadence', () => {
