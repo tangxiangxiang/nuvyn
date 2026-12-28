@@ -304,6 +304,78 @@ test('Home cat loads motion strips once when the browser preference enables anim
   expect(requests).toHaveLength(6)
 })
 
+test.describe('Home cat delayed artwork', () => {
+  test.use({ serviceWorkers: 'block' })
+
+  test('Home cat activates a late walk strip only at the next gesture boundary', async ({ page }) => {
+    let requests = 0
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    await page.route(/\/walk-smooth(?:-[^/]+)?\.webp(?:\?.*)?$/, async route => {
+      if (new URL(route.request().url()).searchParams.has('import')) return route.continue()
+      requests++
+      await delayed
+      return route.continue()
+    })
+    await page.addInitScript(() => {
+      let draws = 0
+      Math.random = () => {
+        const index = draws++
+        if (index === 0) queueMicrotask(() => { draws = 0 })
+        return index === 1 ? .95 : .55
+      }
+    })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const stage = page.locator('.home-cat')
+    const drawing = stage.locator('.cat-drawing')
+    const strip = stage.locator('.cat-walk img')
+    try {
+      await expect(stage).toHaveAttribute('data-pose', 'static')
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      const track = await page.waitForFunction(() => {
+        const motion = document.querySelector('.home-cat[data-pose="walk"] .cat-track')?.getAnimations()[0]
+        if (!motion || typeof motion.currentTime !== 'number' || motion.currentTime < 120) return false
+        // Retain the genuine in-flight pose while its real image response
+        // is released, so cloud speed cannot turn this into an idle load.
+        motion.pause()
+        return motion
+      }, undefined, { timeout: 7000, polling: 'raf' })
+      expect(requests).toBe(1)
+      await expect(stage.locator('.cat-sprite')).toBeVisible()
+      await expect(drawing).not.toHaveClass(/walk-ready/)
+      release()
+      await expect.poll(() => strip.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(48 * 106)
+      await expect(stage).toHaveAttribute('data-pose', 'walk')
+      await expect(drawing).not.toHaveClass(/walk-ready/)
+      await expect(strip).toBeHidden()
+      await expect(stage.locator('.cat-sprite')).toBeVisible()
+      await track.evaluate(animation => { if (animation) animation.play() })
+      await track.dispose()
+      await expect(stage).toHaveAttribute('data-pose', 'idle')
+      await expect(drawing).toHaveClass(/walk-ready/)
+
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect(stage).toHaveAttribute('data-pose', 'static')
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      const started = await page.waitForFunction(() => {
+        const image = document.querySelector<HTMLImageElement>('.home-cat[data-pose="walk"] .cat-walk img')
+        const motion = image?.closest('.cat-track')?.getAnimations()[0]
+        if (!image?.offsetWidth || !motion || image.getAnimations().length !== 2) return false
+        return { track: Number(motion.currentTime), frames: image.getAnimations().map(animation => Number(animation.currentTime)) }
+      }, undefined, { timeout: 7000, polling: 'raf' })
+      const next = await started.jsonValue()
+      await started.dispose()
+      if (!next) throw new Error('The next loaded walk did not start')
+      for (const frame of next.frames) expect(Math.abs(frame - next.track)).toBeLessThanOrEqual(34)
+      expect(requests).toBe(1)
+    } finally {
+      release()
+    }
+  })
+})
+
 test('Home cat notices a nearby pointer and returns from the front glance without following the user', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })

@@ -17,7 +17,7 @@ import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
 import { interact, live, watch, mealDuration, petReactionDuration } from './homeCatActions'
 import { createCatMotion, turnDuration, type CatMotion } from './homeCatMotion'
-import { chooseCatAttention, yarnAnchor, type CatAttention, type CatInteraction } from './homeCatBehavior'
+import { chooseCatAttention, yarnAnchor, type CatAttention, type CatInteraction, type CatPose } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
@@ -30,6 +30,33 @@ const sprintReady = ref(false)
 const feedReady = ref(false)
 const turnReady = ref(false)
 const reactionReady = ref(false)
+// A strip decoded during a finite gesture must not begin at frame zero
+// halfway through its native motion. Keep the atlas for that gesture and
+// activate the newly decoded art at the next independent pose boundary.
+const finiteArt = {
+  walk: { ready: walkReady, poses: ['walk', 'yarn-carry'] },
+  run: { ready: runReady, poses: ['run'] },
+  sprint: { ready: sprintReady, poses: ['sprint'] },
+  turn: { ready: turnReady, poses: ['turn', 'watch', 'watch-return'] },
+  reaction: { ready: reactionReady, poses: ['petting'] },
+  feed: { ready: feedReady, poses: ['eating', 'satisfied'] },
+} as const
+const pendingArt = new Set<keyof typeof finiteArt>()
+
+function onArtLoaded(kind: keyof typeof finiteArt) {
+  const art = finiteArt[kind]
+  if (art.poses.some(pose => pose === stage.value?.dataset.pose)) pendingArt.add(kind)
+  else art.ready.value = true
+}
+
+function onPoseChanged(next: CatPose) {
+  for (const kind of pendingArt) {
+    const art = finiteArt[kind]
+    if (art.poses.some(pose => pose === next)) continue
+    art.ready.value = true
+    pendingArt.delete(kind)
+  }
+}
 const yarn = ref<HTMLElement | null>(null)
 const yarnArt = ref<HTMLElement | null>(null)
 const bowl = ref<HTMLElement | null>(null)
@@ -445,7 +472,7 @@ function onMotionPreferenceChange() {
 onMounted(() => {
   if (!stage.value || !cat.value || !catArt.value || !yarn.value || !yarnArt.value || !bowl.value) return
   const element = stage.value
-  scene = createCatMotion({ stage: element, cat: cat.value, catArt: catArt.value, yarn: yarn.value, yarnArt: yarnArt.value, bowl: bowl.value })
+  scene = createCatMotion({ stage: element, cat: cat.value, catArt: catArt.value, yarn: yarn.value, yarnArt: yarnArt.value, bowl: bowl.value }, onPoseChanged)
   reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   resize = new ResizeObserver(() => {
     if (!scene || scene.width === element.clientWidth) return
@@ -471,6 +498,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncActivity)
   window.removeEventListener('blur', cancelPointerInteractions)
   suspend()
+  pendingArt.clear()
   scene = undefined
 })
 </script>
@@ -491,25 +519,25 @@ onBeforeUnmount(() => {
                 <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
               </div>
               <div class="cat-walk">
-                <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
+                <img :src="walkUrl" alt="" draggable="false" @load="onArtLoaded('walk')" />
               </div>
               <img class="cat-carried-yarn" :src="yarnUrl" alt="" draggable="false"
                 :style="{ left: carryAnchor.x + 'px', top: carryAnchor.y + 'px' }" />
               <div class="cat-run">
-                <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
+                <img :src="runUrl" alt="" draggable="false" @load="onArtLoaded('run')" />
               </div>
               <div class="cat-sprint">
-                <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
+                <img :src="sprintUrl" alt="" draggable="false" @load="onArtLoaded('sprint')" />
               </div>
               <div class="cat-turn-frames">
-                <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
+                <img :src="turnUrl" alt="" draggable="false" @load="onArtLoaded('turn')" />
               </div>
               <div class="cat-reaction">
-                <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
+                <img :src="reactionUrl" alt="" draggable="false" @load="onArtLoaded('reaction')" />
               </div>
             </template>
             <div class="cat-feed">
-              <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
+              <img :src="feedUrl" alt="" draggable="false" @load="onArtLoaded('feed')" />
             </div>
             <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
           </div>

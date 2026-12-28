@@ -79,7 +79,7 @@ async function animate(element: HTMLElement, frames: Keyframe[], duration: numbe
   }
 }
 
-export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: CatElements) {
+export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: CatElements, onPoseChanged?: (next: CatPose) => void) {
   let direction: CatDirection = 1
   let width = 0
   let embedded: YarnPose | undefined
@@ -109,6 +109,7 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     stage.dataset.pose = next
     stage.style.setProperty('--cat-frame', atlasPosition(frame))
     stage.style.setProperty('--cat-step', atlasPosition(step))
+    onPoseChanged?.(next)
   }
 
   function embed(next: YarnPose) {
