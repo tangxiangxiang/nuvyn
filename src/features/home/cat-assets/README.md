@@ -208,3 +208,10 @@ under the same owner signal, then the ball makes a short grounded roll.
 Rotation is intentionally deferred until landing so it cannot rotate the
 vertical transform's axis. Interruption freezes both axes at their actual
 in-flight positions; no changes to the sprite atlas are needed.
+
+Motion-only strips are mounted once when a visible kitten first has normal
+motion enabled. Reduced-motion startup uses only the original atlas and
+meal art; it does not download the resting, gait, turn, or reaction strips.
+Switching the system preference on starts the existing load/fallback path;
+switching back to reduced motion pauses playback without mounting duplicate
+images or downloading the same strips again.

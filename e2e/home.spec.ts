@@ -230,6 +230,79 @@ test('Home search shortcut is unavailable while Board retains search', async ({ 
   await expect(palette).toBeHidden()
 })
 
+test('Home cat skips unused animation downloads in reduced motion', async ({ page }, testInfo) => {
+  const motion = /\/(rest|walk-smooth|run-smooth|sprint-smooth|turn|reaction-smooth)(?:-[^/]+)?\.webp$/
+  const requests: string[] = []
+  page.on('request', request => {
+    if (request.resourceType() === 'image' && motion.test(new URL(request.url()).pathname)) requests.push(request.url())
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect(stage).toHaveClass(/feed-ready/)
+  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img, .cat-reaction img')
+  await expect(strips).toHaveCount(0)
+  expect(requests).toEqual([])
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await stage.screenshot({ path: testInfo.outputPath('reduced-after.png') })
+  // The static atlas and meal art still support reduced-motion interactions.
+  await stage.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.dataset.pose !== 'eating') return
+      el.setAttribute('data-test-static-meal', JSON.stringify({
+        bowl: getComputedStyle(el.querySelector('.cat-bowl-track')!).visibility,
+        animations: el.getAnimations({ subtree: true }).length,
+      }))
+      observer.disconnect()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
+  await page.getByRole('button', { name: '互动选项' }).click()
+  await page.getByRole('button', { name: '喂食' }).click()
+  await expect(stage).toHaveAttribute('data-test-static-meal', /bowl/)
+  expect(JSON.parse((await stage.getAttribute('data-test-static-meal'))!)).toEqual({ bowl: 'visible', animations: 0 })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  expect(requests).toEqual([])
+})
+
+test('Home cat loads motion strips once when the browser preference enables animation', async ({ page }) => {
+  const motion = /\/(rest|walk-smooth|run-smooth|sprint-smooth|turn|reaction-smooth)(?:-[^/]+)?\.webp$/
+  const requests: string[] = []
+  page.on('request', request => {
+    if (request.resourceType() === 'image' && motion.test(new URL(request.url()).pathname)) requests.push(request.url())
+  })
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const strips = stage.locator('.cat-rest img, .cat-walk img, .cat-run img, .cat-sprint img, .cat-turn-frames img, .cat-reaction img')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect(strips).toHaveCount(0)
+  expect(requests).toEqual([])
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(strips).toHaveCount(6)
+  const ready = await strips.evaluateAll(async images => {
+    await Promise.all(images.map(image => (image as HTMLImageElement).decode()))
+    return images.every(image => (image as HTMLImageElement).naturalWidth > 0)
+  })
+  expect(ready).toBe(true)
+  expect(requests).toHaveLength(6)
+  expect(new Set(requests).size).toBe(6)
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage.locator('.cat-rest img')).toBeVisible()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect(stage.locator('.cat-rest img')).toBeHidden()
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage.locator('.cat-rest img')).toBeVisible()
+  expect(requests).toHaveLength(6)
+})
+
 test('Home cat notices a nearby pointer and returns from the front glance without following the user', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })

@@ -22,6 +22,7 @@ import { chooseCatAttention, type CatAttention, type CatInteraction } from './ho
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
 const catArt = ref<HTMLElement | null>(null)
+const motionAssets = ref(false)
 const restReady = ref(false)
 const walkReady = ref(false)
 const runReady = ref(false)
@@ -381,8 +382,15 @@ function active() {
 }
 
 function syncActivity() {
-  if (!active()) suspend()
-  else if (!life && !ballGesture && !catGesture && !reduced?.matches && scene && scene.width >= 96) start(scene, null)
+  if (!active()) {
+    suspend()
+    return
+  }
+  if (reduced?.matches) return
+  // The static atlas and meal art work without the larger motion strips.
+  // Mount those strips only once, when this visible cat can actually move.
+  motionAssets.value = true
+  if (!life && !ballGesture && !catGesture && scene && scene.width >= 96) start(scene, null)
 }
 
 function start(motion: CatMotion, action: CatInteraction | null, drop = 0, catDrop = 0) {
@@ -472,24 +480,26 @@ onBeforeUnmount(() => {
           <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
             <div class="cat-sprite"><i class="cat-eyes" /></div>
             <div class="cat-detail" />
-            <div class="cat-rest">
-              <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
-            </div>
-            <div class="cat-walk">
-              <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
-            </div>
-            <div class="cat-run">
-              <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
-            </div>
-            <div class="cat-sprint">
-              <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
-            </div>
-            <div class="cat-turn-frames">
-              <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
-            </div>
-            <div class="cat-reaction">
-              <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
-            </div>
+            <template v-if="motionAssets">
+              <div class="cat-rest">
+                <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
+              </div>
+              <div class="cat-walk">
+                <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
+              </div>
+              <div class="cat-run">
+                <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
+              </div>
+              <div class="cat-sprint">
+                <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
+              </div>
+              <div class="cat-turn-frames">
+                <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
+              </div>
+              <div class="cat-reaction">
+                <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
+              </div>
+            </template>
             <div class="cat-feed">
               <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
             </div>
