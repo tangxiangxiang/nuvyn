@@ -1,3 +1,5 @@
+import { LEDGER_EXCHANGE_FORMAT, LEDGER_EXCHANGE_VERSION, type LedgerExchangeSnapshot } from '../../../shared/ledgerExchange'
+import { LEDGER_IMPORT_BACKUP_PATH, type LedgerImportApplyRequest, type LedgerImportApplyResult, type LedgerImportBackupProof, type LedgerImportPlan } from '../../../shared/ledgerImport'
 import { validStoredIncome } from '../../../shared/ledgerIncome'
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpenseOverview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
@@ -758,4 +760,65 @@ export function getCurrentLedgerBudgetExpenses(params: { cursor?: string; catego
 
 export function saveLedgerBudget(change: LedgerBudgetChange, signal?: AbortSignal): Promise<LedgerBudget> {
   return request('/api/ledger/budgets', { ...jsonInit('PUT', change), signal }, objectResponse<LedgerBudget>('budget'))
+}
+
+
+const exchangeHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const exchangeUuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+
+export function getLedgerExchange(signal: AbortSignal): Promise<LedgerExchangeSnapshot> {
+  return request('/api/ledger/exchange-export', { signal, cache: 'no-store' }, value => {
+    if (!isRecord(value) || value.format !== LEDGER_EXCHANGE_FORMAT || value.version !== LEDGER_EXCHANGE_VERSION
+      || !exchangeHash(value.fingerprint) || typeof value.exportedAt !== 'string' || !isRecord(value.state)
+      || !exchangeHash(value.state.sourceLedgerId) || !isRecord(value.state.settings)
+      || !Array.isArray(value.state.accounts) || !Array.isArray(value.state.categories) || !Array.isArray(value.state.transactions))
+      throw malformed('exchange snapshot')
+    return value as unknown as LedgerExchangeSnapshot
+  })
+}
+
+export function previewLedgerChangeSet(file: File, signal: AbortSignal): Promise<LedgerImportPlan> {
+  // Send original bytes. JSON.parse + stringify here would mask duplicate keys
+  // or other lexical violations before the authoritative server parser.
+  return request('/api/ledger/exchange-preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file, signal, cache: 'no-store',
+  }, value => {
+    if (!isRecord(value) || value.format !== 'nuvyn-ledger-import-preview' || value.version !== 1
+      || !isRecord(value.baseline) || !exchangeHash(value.baseline.fingerprint) || !exchangeHash(value.baseline.sourceLedgerId)
+      || !exchangeHash(value.planFingerprint) || !exchangeHash(value.changeSetFingerprint)
+      || typeof value.asOf !== 'string' || !Number.isFinite(Date.parse(value.asOf))
+      || !isRecord(value.overview) || typeof value.overview.canContinue !== 'boolean'
+      || !isRecord(value.reconciliation) || value.reconciliation.equal !== true || !isRecord(value.reconciliation.before)
+      || !isRecord(value.reconciliation.after)
+      || !['differences', 'mappings', 'noOps', 'warnings', 'categoryDifferences', 'affectedMonths', 'affectedBudgetCycles', 'executionOrder'].every(key => Array.isArray(value[key])))
+      throw malformed('import preview')
+    return value as unknown as LedgerImportPlan
+  })
+}
+
+export function verifyLedgerImportBackup(file: File, ownerPassword: string, packagePassword: string, signal: AbortSignal): Promise<LedgerImportBackupProof> {
+  return request(LEDGER_IMPORT_BACKUP_PATH, {
+    method: 'POST', signal, body: file, cache: 'no-store',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Nuvyn-Backup-Saved': 'true',
+      'X-Nuvyn-Package-Size': String(file.size), 'X-Nuvyn-Owner-Password': encodeURIComponent(ownerPassword),
+      'X-Nuvyn-Package-Password': encodeURIComponent(packagePassword) },
+  }, value => {
+    if (!isRecord(value) || !exchangeUuid(value.backupId) || !exchangeHash(value.proof)
+      || !Number.isSafeInteger(value.expiresAt) || Number(value.expiresAt) <= 0) throw malformed('backup proof')
+    return value as unknown as LedgerImportBackupProof
+  })
+}
+
+export function applyLedgerChangeSet(input: LedgerImportApplyRequest, key: string, signal: AbortSignal): Promise<LedgerImportApplyResult> {
+  return request('/api/ledger/exchange-apply', { ...jsonInit('POST', input, key), signal, cache: 'no-store' }, value => {
+    if (!isRecord(value) || value.status !== 'applied' || value.idempotencyKey !== key
+      || value.originalFingerprint !== input.changeSet.baseline.fingerprint
+      || value.planFingerprint !== input.confirmedPlanFingerprint || value.backupId !== input.backup.backupId
+      || !exchangeHash(value.resultFingerprint) || value.reconciliationPassed !== true
+      || typeof value.committedAt !== 'string' || !Number.isFinite(Date.parse(value.committedAt))
+      || !isRecord(value.changed) || !['accounts', 'categories', 'logicalTransactions', 'atomicTransactions', 'mappings', 'noOps']
+        .every(field => Number.isSafeInteger((value.changed as Record<string, unknown>)[field]) && Number((value.changed as Record<string, unknown>)[field]) >= 0))
+      throw malformed('import receipt')
+    return value as unknown as LedgerImportApplyResult
+  }, { createMutation: true })
 }

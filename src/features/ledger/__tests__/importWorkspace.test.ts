@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+import { mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LedgerExchangeChangeSet, LedgerExchangeSnapshot } from '../../../../shared/ledgerExchange'
+import type { LedgerImportApplyResult, LedgerImportBackupProof, LedgerImportPlan } from '../../../../shared/ledgerImport'
+import { LedgerApiError } from '../ledgerErrors'
+import { useLedgerImportWorkspace } from '../importWorkspace'
+import { readImportRecovery, recoveryStorageKey } from '../importWorkspaceRecovery'
+import * as api from '../api'
+
+vi.mock('../api', () => ({
+  applyLedgerChangeSet: vi.fn(), getLedgerExchange: vi.fn(), previewLedgerChangeSet: vi.fn(), verifyLedgerImportBackup: vi.fn(),
+}))
+const baseline = { fingerprint: 'a'.repeat(64), sourceLedgerId: 'b'.repeat(64) }
+const proposal: LedgerExchangeChangeSet = { format: 'nuvyn-ledger-changeset', version: 1, baseline,
+  changes: [{ kind: 'transaction', id: 'tx', expectedVersion: 1, fields: { payee: 'Updated' } }], categoryMappings: [] }
+const snapshot = { fingerprint: baseline.fingerprint, state: { sourceLedgerId: baseline.sourceLedgerId } } as LedgerExchangeSnapshot
+const plan = { baseline, changeSetFingerprint: 'c'.repeat(64), planFingerprint: 'd'.repeat(64), asOf: new Date().toISOString(),
+  overview: { canContinue: true, blockers: 0 }, reconciliation: { equal: true } } as LedgerImportPlan
+const proof: LedgerImportBackupProof = { proof: 'e'.repeat(64), backupId: '12345678-1234-1234-1234-123456789012', expiresAt: Date.now() + 60_000 }
+const result = { status: 'applied', reconciliationPassed: true } as LedgerImportApplyResult
+const file = (text = JSON.stringify(proposal)) => {
+  const bytes = new TextEncoder().encode(text)
+  return Object.assign(new File([bytes], 'changes.json'), { arrayBuffer: async () => bytes.buffer })
+}
+const backup = new File(['synthetic backup'], 'backup.nuvyn')
+let ownerCurrent = true
+function setup() {
+  let workspace!: ReturnType<typeof useLedgerImportWorkspace>
+  const wrapper = mount(defineComponent({ setup() { workspace = useLedgerImportWorkspace(1, () => ownerCurrent); return () => null } }))
+  return { workspace, wrapper }
+}
+beforeEach(() => {
+  sessionStorage.clear(); ownerCurrent = true; vi.resetAllMocks()
+  vi.mocked(api.previewLedgerChangeSet).mockResolvedValue(plan)
+  vi.mocked(api.getLedgerExchange).mockResolvedValue(snapshot)
+  vi.mocked(api.verifyLedgerImportBackup).mockResolvedValue(proof)
+  vi.mocked(api.applyLedgerChangeSet).mockResolvedValue(result)
+})
+async function ready(workspace: ReturnType<typeof useLedgerImportWorkspace>) {
+  await workspace.selectFile(file()); await workspace.preview()
+  await workspace.verifyBackup(backup, 'owner password', 'package password')
+}
+describe('Ledger import workspace', () => {
+  it('requires server preview, proof and explicit Apply; rapid duplicate actions send once', async () => {
+    const { wrapper, workspace: w } = setup()
+    await w.selectFile(file())
+    await w.confirmApply()
+    expect(api.applyLedgerChangeSet).not.toHaveBeenCalled()
+    await w.preview()
+    expect(w.state.value).toBe('BackupRequired')
+    await w.confirmApply()
+    expect(api.applyLedgerChangeSet).not.toHaveBeenCalled()
+    await w.verifyBackup(backup, 'owner', 'package')
+    expect(w.canApply.value).toBe(true)
+    expect(api.applyLedgerChangeSet).not.toHaveBeenCalled()
+    await Promise.all([w.confirmApply(), w.confirmApply()])
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(1)
+    expect(w.state.value).toBe('ApplySucceeded')
+    expect(readImportRecovery(1)).toBeNull()
+    wrapper.unmount()
+  })
+  it('rejects a stale baseline after preview without accepting a plan', async () => {
+    const { wrapper, workspace: w } = setup()
+    vi.mocked(api.getLedgerExchange).mockResolvedValue({ ...snapshot, fingerprint: 'f'.repeat(64) })
+    await w.selectFile(file()); await w.preview()
+    expect(w.state.value).toBe('BaselineStale')
+    expect(w.plan.value).toBeUndefined()
+    expect(w.canApply.value).toBe(false)
+    wrapper.unmount()
+  })
+  it('replays identical input after lost response and refresh, never automatically', async () => {
+    const initial = setup()
+    await ready(initial.workspace)
+    vi.mocked(api.applyLedgerChangeSet).mockRejectedValueOnce(new LedgerApiError('', 0, 'ledger-network-error', null, true, true))
+    await initial.workspace.confirmApply()
+    expect(initial.workspace.state.value).toBe('ApplyUncertain')
+    const [request, key] = vi.mocked(api.applyLedgerChangeSet).mock.calls[0]!
+    expect(readImportRecovery(1)?.key).toBe(key)
+    initial.wrapper.unmount()
+    const { wrapper, workspace: w } = setup()
+    expect(w.state.value).toBe('ApplyUncertain')
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(1)
+    await w.selectFile(file(JSON.stringify(proposal) + ' '))
+    expect(w.canReplay.value).toBe(false)
+    await w.replay()
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(1)
+    await w.selectFile(file())
+    await w.replay()
+    expect(vi.mocked(api.applyLedgerChangeSet).mock.calls[1]?.slice(0, 2)).toEqual([request, key])
+    expect(w.state.value).toBe('ApplySucceeded')
+    expect(readImportRecovery(1)).toBeNull()
+    wrapper.unmount()
+  })
+  it('invalidates proof on file replacement and uses a new confirmation after definite expiry', async () => {
+    const { wrapper, workspace: w } = setup()
+    await ready(w)
+    vi.mocked(api.applyLedgerChangeSet).mockRejectedValueOnce(new LedgerApiError('', 409, 'ledger-exchange-preview-expired'))
+    await w.confirmApply()
+    expect(w.state.value).toBe('PreviewExpired')
+    expect(readImportRecovery(1)).toBeNull()
+    expect(w.canApply.value).toBe(false)
+    await w.preview()
+    expect(w.canApply.value).toBe(true)
+    w.clearProof()
+    expect(w.canApply.value).toBe(false)
+    await w.selectFile(file())
+    expect(w.plan.value).toBeUndefined()
+    expect(w.proof.value).toBeUndefined()
+    wrapper.unmount()
+  })
+  it('retains a valid plan after explicit backup expiry, requires re-verification and re-confirmation', async () => {
+    const { wrapper, workspace: w } = setup()
+    await ready(w)
+    vi.mocked(api.applyLedgerChangeSet).mockRejectedValueOnce(new LedgerApiError('', 409, 'ledger-exchange-backup-stale'))
+    await w.confirmApply()
+    expect(w.state.value).toBe('BackupRequired')
+    expect(w.plan.value).toEqual(plan)
+    expect(w.proof.value).toBeUndefined()
+    expect(w.canApply.value).toBe(false)
+    expect(readImportRecovery(1)).toBeNull()
+    await w.verifyBackup(backup, 'owner', 'package')
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(1)
+    await w.confirmApply()
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(api.applyLedgerChangeSet).mock.calls[0]?.[1]).not.toBe(vi.mocked(api.applyLedgerChangeSet).mock.calls[1]?.[1])
+    wrapper.unmount()
+  })
+  it('refuses to replay an uncertain request to another ledger identity', async () => {
+    const { wrapper, workspace: w } = setup()
+    await ready(w)
+    vi.mocked(api.applyLedgerChangeSet).mockRejectedValueOnce(new LedgerApiError('', 0, 'ledger-network-error'))
+    await w.confirmApply()
+    vi.mocked(api.getLedgerExchange).mockResolvedValue({ ...snapshot, state: { ...snapshot.state, sourceLedgerId: 'f'.repeat(64) } })
+    await w.replay()
+    expect(api.applyLedgerChangeSet).toHaveBeenCalledTimes(1)
+    expect(w.state.value).toBe('ApplyUncertain')
+    expect(readImportRecovery(1)).not.toBeNull()
+    wrapper.unmount()
+  })
+  it('fails closed if the original request cannot be recovered safely', async () => {
+    sessionStorage.setItem(recoveryStorageKey(1), 'invalid')
+    const { wrapper, workspace: w } = setup()
+    await ready(w)
+    expect(w.storageBlocked.value).toBe(true)
+    await w.confirmApply()
+    expect(api.applyLedgerChangeSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('does not publish data after the owner lifecycle ends', async () => {
+    const { wrapper, workspace: w } = setup()
+    await w.selectFile(file())
+    let resolve!: (p: LedgerImportPlan) => void
+    vi.mocked(api.previewLedgerChangeSet).mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    const operation = w.preview()
+    ownerCurrent = false
+    resolve(plan)
+    await operation
+    expect(w.plan.value).toBeUndefined()
+    wrapper.unmount()
+  })
+})

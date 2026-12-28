@@ -1,6 +1,6 @@
-# Ledger Exchange v1 — Phases 1–3.1
+# Ledger Exchange v1 — Phases 1–4
 
-The server supports export, strict change-set validation, read-only preview, verification of an independently saved backup, and transactional Apply. Exchange organizes existing Ledger records. It has no import UI, replacement workflow, schema migration, bank-statement ingestion or AI Agent. Independent review and deployment-specific resource testing remain release gates.
+The server supports export, strict change-set validation, read-only preview, verification of an independently saved backup, and transactional Apply. Exchange organizes existing Ledger records. Phase 4 exposes the same APIs through the Ledger Import / Export workspace. It has no replacement workflow, schema migration, bank-statement ingestion or AI Agent. Independent review and deployment-specific resource testing remain release gates.
 
 ## Current sources and limitations
 
@@ -203,3 +203,8 @@ Use one key for one confirmed canonical request, including the proof and `asOf`.
 ### Resource limits and release gate
 
 The existing 128 MiB SQLite/10,000 retained transactions/1,000 expanded changes/100 mappings/8 MiB plan checks remain. Package transfer has the existing migration format's independent bounded streaming and disk limits; the entire instance package can exceed SQLite size because it includes Vault and other data. The real transaction is synchronous by design: large synthetic fixture lock time and memory must be reviewed before production. See [Phase 3.1 closure](ledger-import-phase3.1-closure.md) for local measurements, the [Phase 3 baseline](ledger-import-phase3-closure.md) for prior results and the remaining NAS release gate. No new schema or dependency.
+
+
+## Phase 4 — Import Workspace
+
+Open Import / Export from the Ledger account menu. Exchange and Preview retain original proposal bytes for authoritative strict parsing, and render the complete server plan with local search and pagination. The independently saved full instance backup uses the existing complete migration export and verification APIs. Apply requires explicit confirmation. An uncertain result retains only the original key, exact file digest, confirmation fingerprints/asOf and short-lived proof in owner/instance-scoped tab session storage; the original file must be selected again for exact replay, never an automatic new request. History is session-local, without a new history table. See [Phase 4 closure](ledger-import-phase4-closure.md) for testing and remaining deployment gates.

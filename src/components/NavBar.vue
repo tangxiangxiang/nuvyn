@@ -1280,6 +1280,8 @@ onBeforeUnmount(() => {
         <AccountMenu
           v-if="isWorkspace"
           :username="props.username"
+          :ledger-exchange-available="isLedger"
+          @open-ledger-exchange="router.push({ name: 'ledger-import' })"
           :logout-busy="props.logoutBusy"
           :diary-unlocked="props.diaryUnlocked"
           :diary-lock-enabled="props.diaryLockEnabled"
