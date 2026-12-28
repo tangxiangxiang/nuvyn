@@ -220,3 +220,13 @@ Feeding now releases its actual pointer capture immediately on cancellation,
 including window blur and document visibility changes while the food button
 is still mounted. The owner is cleared before releasing capture, so the
 resulting lostpointercapture cannot restart or cancel a replacement action.
+
+Carrying yarn reuses the steady eight-frame-per-stride walking strip rather
+than moving only the hind-paw detail of the baked carrying pose. The visible
+yarn drawing shares the original baked mouth anchor and source toy art; the
+independent track stays hidden until release. The existing finite stride
+count determines how many frames play, including short carries. If the
+walking strip cannot load, the original baked carrying pose is retained.
+A stationary carry at the lane edge starts with a zero stride count, never
+replaying the previous walk. The actual carrying travel assigns its own
+finite stride count before movement begins.

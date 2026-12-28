@@ -95,6 +95,14 @@ describe('Home cat motion ownership', () => {
         }
       }
     }
+    // A stationary carry at an edge must not replay a previous gait.
+    scene.pose('yarn-carry')
+    expect(stage.style.getPropertyValue('--cat-strides')).toBe('0')
+    cat.style.transform = 'translateX(0px)'
+    await scene.carry(21, new AbortController().signal)
+    expect(stage.style.getPropertyValue('--cat-strides')).toBe('1')
+    const options = (animate.mock.lastCall as unknown as [unknown, KeyframeAnimationOptions])[1]
+    expect(Number(options.duration)).toBeCloseTo(parseFloat(stage.style.getPropertyValue('--cat-period')))
   })
 
   it('keeps a held kitten within the lane while its ground track and yarn stay independent', () => {

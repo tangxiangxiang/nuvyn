@@ -1355,6 +1355,7 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
     const stage = page.locator('.home-cat')
     const yarn = stage.locator('.cat-ball-track')
     await expect(stage).toHaveAttribute('data-pose', 'idle')
+    if (kind === 'carry') await expect(stage.locator('.cat-drawing')).toHaveClass(/walk-ready/)
     const initialBall = (await yarn.boundingBox())!
     await stage.evaluate((el, seed) => {
       Math.random = () => seed
@@ -1383,6 +1384,43 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
           const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
           pivot = { x: el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!, y: actor.top + y! }
         }
+        if (pose === 'yarn-carry') {
+          const strip = el.querySelector<HTMLImageElement>('.cat-walk img')!
+          const actor = el.querySelector('.cat-track')!
+          const toy = el.querySelector('.cat-carried-yarn')!
+          let cycles: number | undefined
+          let period: number | undefined
+          const initial = actor.getBoundingClientRect().x
+          const offsets = new Set<number>()
+          let maxAnchorError = 0
+          let maxTravel = 0
+          const sample = () => {
+            if (el.getAttribute('data-pose') !== 'yarn-carry') {
+              el.setAttribute('data-test-carry-gait', JSON.stringify({
+                frames: offsets.size, maxAnchorError, maxTravel,
+                cycles, period,
+              }))
+              return
+            }
+            const cat = actor.getBoundingClientRect()
+            const carried = toy.getBoundingClientRect()
+            const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
+            const anchor = el.getAttribute('data-facing') === 'right' ? cat.left + x! : cat.right - x!
+            maxAnchorError = Math.max(maxAnchorError, Math.abs(carried.x + carried.width / 2 - anchor), Math.abs(carried.y + carried.height / 2 - cat.top - y!))
+            maxTravel = Math.max(maxTravel, Math.abs(cat.x - initial))
+            const transform = getComputedStyle(strip).transform
+            offsets.add(transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41)
+            // Capture timing after the browser has actually started the
+            // CSS animation, not the pose's initial mutation microtask.
+            const timing = strip.getAnimations()[0]?.effect?.getTiming()
+            if (timing && Number(timing.duration) > 0) {
+              cycles = Number(timing.iterations) * 4
+              period = Number(timing.duration) / 4
+            }
+            requestAnimationFrame(sample)
+          }
+          sample()
+        }
         if (pose.startsWith('yarn-')) {
           el.setAttribute('data-test-opening', JSON.stringify({
             pose, embedded: el.getAttribute('data-embedded-yarn'),
@@ -1409,6 +1447,16 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
     await expect(stage.locator('.cat-ball')).toBeVisible()
     const finalBall = (await yarn.boundingBox())!
     expect(finalBall.y).toBeCloseTo(initialBall.y, 0)
+    if (kind === 'carry') {
+      await expect(stage).toHaveAttribute('data-test-carry-gait', /frames/)
+      const gait = JSON.parse((await stage.getAttribute('data-test-carry-gait'))!)
+      expect(gait.frames).toBeGreaterThan(4)
+      expect(gait.maxAnchorError).toBeLessThan(1)
+      expect(gait.maxTravel).toBeGreaterThan(50)
+      expect(gait.cycles).toBeGreaterThanOrEqual(1)
+      expect(Number.isInteger(gait.cycles)).toBe(true)
+      expect(gait.period).toBeGreaterThanOrEqual(310)
+    }
     if (kind === 'roll') {
       const release = JSON.parse((await stage.getAttribute('data-test-toss-release'))!)
       expect(Math.abs(release.dx)).toBeLessThan(1)
@@ -1426,6 +1474,51 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
     }
   })
 }
+
+test.describe('Home cat unavailable motion asset', () => {
+  // Disable the service worker only for the intentional network-failure
+  // fixture; otherwise it may satisfy the image from its own cache.
+  test.use({ serviceWorkers: 'block' })
+  test('Home cat preserves the original single carrying pose if the walk strip fails to load', async ({ page }) => {
+    let blocked = 0
+    await page.route(/\/walk-smooth(?:-[^/]+)?\.webp(?:\?.*)?$/, route => {
+      // Vite serves an import module before the real image in dev mode.
+      if (new URL(route.request().url()).searchParams.has('import')) return route.continue()
+      blocked++
+      return route.abort()
+    })
+    await page.addInitScript(() => { Math.random = () => .1 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const stage = page.locator('.home-cat')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await stage.evaluate(el => {
+      Math.random = () => .95
+      const observer = new MutationObserver(() => {
+        if (el.dataset.pose !== 'yarn-carry') return
+        const visible = (selector: string) => {
+          const child = el.querySelector(selector)!
+          return getComputedStyle(child).display !== 'none' && child.getBoundingClientRect().width > 0
+        }
+        el.setAttribute('data-test-carry-fallback', JSON.stringify({
+          atlas: visible('.cat-sprite'), strip: visible('.cat-walk img'),
+          overlay: visible('.cat-carried-yarn'), independent: getComputedStyle(el.querySelector('.cat-ball-track')!).visibility,
+        }))
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    })
+    await stage.getByRole('button', { name: /^毛线球：/ }).click()
+    await expect(stage).toHaveAttribute('data-test-carry-fallback', /atlas/)
+    expect(JSON.parse((await stage.getAttribute('data-test-carry-fallback'))!))
+      .toEqual({ atlas: true, strip: false, overlay: false, independent: 'hidden' })
+    expect(blocked).toBeGreaterThan(0)
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await expect(stage).not.toHaveAttribute('data-embedded-yarn')
+    await expect(stage.locator('.cat-ball')).toBeVisible()
+  })
+})
 
 test('Home cat returns a single outward-falling ball when petting interrupts a toss release', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })

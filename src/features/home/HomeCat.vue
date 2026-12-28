@@ -17,7 +17,7 @@ import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
 import { interact, live, watch, mealDuration, petReactionDuration } from './homeCatActions'
 import { createCatMotion, turnDuration, type CatMotion } from './homeCatMotion'
-import { chooseCatAttention, type CatAttention, type CatInteraction } from './homeCatBehavior'
+import { chooseCatAttention, yarnAnchor, type CatAttention, type CatInteraction } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
@@ -44,6 +44,7 @@ const catDragging = ref(false)
 const feedDragging = ref(false)
 const ballHoldMs = 350
 const ballMoveTolerance = 8
+const carryAnchor = yarnAnchor('yarn-carry')
 
 async function toggleControls(event: MouseEvent) {
   if (expanded.value) {
@@ -492,6 +493,8 @@ onBeforeUnmount(() => {
               <div class="cat-walk">
                 <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
               </div>
+              <img class="cat-carried-yarn" :src="yarnUrl" alt="" draggable="false"
+                :style="{ left: carryAnchor.x + 'px', top: carryAnchor.y + 'px' }" />
               <div class="cat-run">
                 <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
               </div>
@@ -665,8 +668,8 @@ onBeforeUnmount(() => {
 
 /* Keep the original gait until the strip loads. Align its paws with the atlas ground. */
 .cat-walk { display: none; position: absolute; inset: 5px auto 0 22px; width: 53px; overflow: hidden; }
-.home-cat[data-pose='walk'] .walk-ready :is(.cat-sprite, .cat-detail) { display: none; }
-.home-cat[data-pose='walk'] .walk-ready .cat-walk { display: block; }
+.home-cat:is([data-pose='walk'], [data-pose='yarn-carry']) .walk-ready :is(.cat-sprite, .cat-detail) { display: none; }
+.home-cat:is([data-pose='walk'], [data-pose='yarn-carry']) .walk-ready .cat-walk { display: block; }
 .cat-walk img {
   display: block;
   width: auto;
@@ -681,6 +684,16 @@ onBeforeUnmount(() => {
 }
 @keyframes cat-walk-start { from { transform: translateX(0); } to { transform: translateX(calc(-100% / 3)); } }
 @keyframes cat-walk-loop { from { transform: translateX(calc(-100% / 3)); } to { transform: translateX(-100%); } }
+
+/* Reuse the full four-paw steady gait while carrying. The independent
+   toy is hidden by embeddedYarn; this single mouth-anchored drawing
+   matches the exact world-space release pivot from the original atlas. */
+.cat-carried-yarn { display: none; position: absolute; width: 13px; height: 13px; transform: translate(-50%, -50%); pointer-events: none; }
+.home-cat[data-pose='yarn-carry'] .walk-ready .cat-carried-yarn { display: block; }
+.home-cat[data-pose='yarn-carry'] .walk-ready .cat-walk img {
+  animation: cat-walk-loop calc(4 * var(--cat-period)) steps(32) calc(var(--cat-strides, 1) / 4);
+}
+
 
 .cat-run, .cat-sprint { display: none; position: absolute; inset: 0; overflow: hidden; }
 .home-cat[data-pose='run'] .run-ready :is(.cat-sprite, .cat-detail) { display: none; }
@@ -797,7 +810,7 @@ onBeforeUnmount(() => {
   transform-origin: 39px 34px;
   animation: cat-step var(--cat-period) steps(1) var(--cat-strides, 1) reverse, cat-push var(--cat-period) ease-in-out var(--cat-strides, 1);
 }
-/* Only the hind legs move while the mouth and the carried ball stay aligned. */
+/* Fallback for a carrying cat before the complete walk strip has loaded. */
 .home-cat[data-pose='yarn-carry'] .cat-sprite { animation: none; }
 .home-cat[data-pose='yarn-carry'] .cat-detail { animation: cat-push var(--cat-period, .45s) ease-in-out var(--cat-strides, 1); }
 .home-cat[data-pose='turn'] .cat-sprite { transform-origin: center bottom; animation: cat-turn var(--cat-turn) ease-in-out; }

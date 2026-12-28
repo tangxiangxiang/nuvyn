@@ -102,6 +102,10 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
   function pose(next: CatPose) {
     const { frame, step } = spriteFor(next)
     if (next !== 'turn') delete stage.dataset.turnFrom
+    // Embedding the ball does not always lead to travel (e.g. at the
+    // lane edge). Don't inherit a previous walk's stride count; carry()
+    // supplies a fresh finite plan only when the actor actually moves.
+    if (next === 'yarn-carry') stage.style.setProperty('--cat-strides', '0')
     stage.dataset.pose = next
     stage.style.setProperty('--cat-frame', atlasPosition(frame))
     stage.style.setProperty('--cat-step', atlasPosition(step))
