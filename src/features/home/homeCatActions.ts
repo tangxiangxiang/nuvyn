@@ -1,6 +1,6 @@
 import {
   chooseCatAction, chooseCatTarget, chooseYarnAction, chooseYarnFollowup, planChase, planStride, planYarnPose, randomBetween,
-  yarnAnchor, type CatAction, type CatInteraction, type YarnAction, type YarnPose,
+  yarnAnchor, type CatAction, type CatAttention, type CatInteraction, type YarnAction, type YarnPose,
 } from './homeCatBehavior'
 import { pause, turnDuration, type CatMotion } from './homeCatMotion'
 
@@ -116,6 +116,33 @@ export async function live(scene: CatMotion, signal: AbortSignal) {
     scene.pose('idle')
     if (next !== 'idle') await pause(randomBetween(1700, 3500), signal)
   }
+}
+
+/** A nearby pointer gets a short, grounded glance. Leaving interrupts the
+ * hold, not the half-turn, so the original stance can return naturally. */
+export async function watch(scene: CatMotion, target: CatAttention, release: AbortSignal, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (target === 'front') {
+    scene.pose('watch')
+    await pause(turnDuration / 2, signal)
+  } else {
+    await scene.face(target, signal)
+    signal.throwIfAborted()
+    scene.pose('idle')
+  }
+  if (!release.aborted) {
+    await pause(1400, AbortSignal.any([release, signal])).catch(error => {
+      signal.throwIfAborted()
+      if (!release.aborted) throw error
+    })
+  }
+  signal.throwIfAborted()
+  if (target === 'front') {
+    scene.pose('watch-return')
+    await pause(turnDuration / 2, signal)
+    signal.throwIfAborted()
+  }
+  scene.pose('idle')
 }
 
 export async function interact(scene: CatMotion, action: CatInteraction, stationary: boolean, signal: AbortSignal,

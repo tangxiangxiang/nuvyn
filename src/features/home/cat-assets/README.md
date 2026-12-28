@@ -182,3 +182,12 @@ is retained, and closes on release so the bowl remains visible. A click without
 movement retains the original placement and open menu. Reduced
 motion settles and positions the kitten immediately. Cancelling the gesture
 removes the dish without serving.
+
+A mouse pointer dwelling for 180ms in the immediate vicinity of a standing
+idle kitten can attract its attention. A center/front glance reuses the
+first half of the existing five-frame grounded turn, holds briefly, and
+reverses that half-turn on leaving; an opposite-side gaze uses the existing
+full turn without moving the actor's track. A cooldown prevents repeated
+interruptions. The pointer is observed only in the Home cat lane, not with
+a global listener. Touch, reduced motion, direct manipulation, feeding,
+yarn play, sleeping, and locomotion are not interrupted by mouse attention.

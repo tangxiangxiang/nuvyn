@@ -230,6 +230,75 @@ test('Home search shortcut is unavailable while Board retains search', async ({ 
   await expect(palette).toBeHidden()
 })
 
+test('Home cat notices a nearby pointer and returns from the front glance without following the user', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  const yarn = stage.locator('.cat-ball-track')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage.locator('.cat-drawing')).toHaveClass(/turn-ready/)
+  const original = (await cat.boundingBox())!
+  const ball = (await yarn.boundingBox())!
+  await stage.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      // Capture the transient pose and geometry in the same browser frame,
+      // rather than relying on several driver round trips during a short glance.
+      if (el.dataset.pose === 'watch') {
+        const frames = el.querySelector<HTMLElement>('.cat-turn-frames img')!
+        const rect = (selector: string) => {
+          const { x, y, width, height } = el.querySelector(selector)!.getBoundingClientRect()
+          return { x, y, width, height }
+        }
+        el.setAttribute('data-test-watch', JSON.stringify({
+          animation: getComputedStyle(frames).animationName,
+          visible: frames.getBoundingClientRect().height > 0,
+          actor: rect('.cat-track'),
+          yarn: rect('.cat-ball-track'),
+        }))
+      }
+      if (el.dataset.pose === 'watch-return') {
+        el.setAttribute('data-test-watch-return', 'true')
+        observer.disconnect()
+      }
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
+  await page.mouse.move(original.x + original.width / 2, original.y + 20)
+  await expect(stage).toHaveAttribute('data-test-watch', /cat-watch-front/)
+  const glance = JSON.parse((await stage.getAttribute('data-test-watch'))!)
+  expect(glance.visible).toBe(true)
+  expect(glance.animation).toMatch(/^cat-watch-front/)
+  expect(glance.actor).toEqual(original)
+  expect(glance.yarn).toEqual(ball)
+  await page.mouse.move(original.x + original.width / 2, original.y + original.height + 12)
+  await expect(stage).toHaveAttribute('data-test-watch-return', 'true')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  expect(await cat.boundingBox()).toEqual(original)
+  expect(await yarn.boundingBox()).toEqual(ball)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await page.mouse.move(original.x + original.width / 2, original.y + 20)
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+})
+
+test('Home cat turns toward the nearby side pointer without changing its ground position', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  const original = (await cat.boundingBox())!
+  await page.mouse.move(original.x + 8, original.y + 20)
+  await expect(stage).toHaveAttribute('data-facing', 'left')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  expect(await cat.boundingBox()).toEqual(original)
+  await page.mouse.move(original.x + 8, original.y + original.height + 12)
+  expect(await cat.boundingBox()).toEqual(original)
+})
+
 test('Home cat atlas preserves the aspect ratio of every sprite cell', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')

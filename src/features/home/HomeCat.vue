@@ -15,9 +15,9 @@ import reactionSurpriseUrl from './cat-assets/reaction-surprise.svg'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
-import { interact, live, mealDuration, petReactionDuration } from './homeCatActions'
+import { interact, live, watch, mealDuration, petReactionDuration } from './homeCatActions'
 import { createCatMotion, turnDuration, type CatMotion } from './homeCatMotion'
-import type { CatInteraction } from './homeCatBehavior'
+import { chooseCatAttention, type CatAttention, type CatInteraction } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
@@ -70,6 +70,7 @@ function onPopoverOutside(event: MouseEvent) {
 }
 
 onKeyStroke('Escape', () => {
+  leaveAttention()
   cancelCat()
   cancelBall()
   if (!expanded.value) return
@@ -82,6 +83,11 @@ let intersection: IntersectionObserver | undefined
 let reduced: MediaQueryList | undefined
 let visible = false
 let scene: CatMotion | undefined
+let attentionTimer: number | undefined
+let attentionRelease: AbortController | undefined
+let attentionTarget: CatAttention | undefined
+let pointerNear: { x: number; y: number } | undefined
+let attentionCooldown = 0
 let feedHold: { pointerId: number; controller: AbortController; x: number; y: number; dragged: boolean } | undefined
 let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
@@ -301,7 +307,52 @@ function liftCatWithKeyboard() {
   settleCat()
 }
 
+function clearAttentionTimer() {
+  if (attentionTimer !== undefined) window.clearTimeout(attentionTimer)
+  attentionTimer = undefined
+}
+
+function leaveAttention() {
+  pointerNear = undefined
+  clearAttentionTimer()
+  attentionRelease?.abort()
+}
+
+function checkAttention() {
+  attentionTimer = undefined
+  if (!pointerNear || !active() || !scene || !stage.value || reduced?.matches || interaction.value || feedHold || ballGesture || catGesture) return
+  const bounds = stage.value.getBoundingClientRect()
+  const x = pointerNear.x - bounds.left
+  const y = pointerNear.y - bounds.top
+  const target = y >= 0 && y <= bounds.height && x >= 0 && x <= bounds.width
+    ? chooseCatAttention(x, scene.x, Math.min(96, scene.width)) : undefined
+  if (attentionRelease) {
+    if (target !== attentionTarget) attentionRelease.abort()
+    return
+  }
+  if (target === undefined || target === scene.direction || stage.value.dataset.pose !== 'idle'
+    || performance.now() < attentionCooldown || (target === 'front' && !turnReady.value)) return
+  const motion = scene
+  suspend()
+  const owner = new AbortController()
+  const release = new AbortController()
+  life = owner
+  attentionRelease = release
+  attentionTarget = target
+  // Don't interrupt every idle cycle when the pointer hovers over the cat.
+  attentionCooldown = performance.now() + 3200
+  finishOwned(owner, watch(motion, target, release.signal, owner.signal))
+}
+
+function watchPointer(event: PointerEvent) {
+  if (event.pointerType !== 'mouse' || event.buttons || !active() || reduced?.matches || interaction.value || feedHold || ballGesture || catGesture) return
+  pointerNear = { x: event.clientX, y: event.clientY }
+  // One local dwell timer; the event only stores coordinates, no layout read.
+  if (attentionTimer === undefined) attentionTimer = window.setTimeout(checkAttention, 180)
+}
+
 function cancelPointerInteractions() {
+  leaveAttention()
   cancelCat()
   cancelFeed()
   cancelBall()
@@ -316,6 +367,9 @@ function suspend() {
   life?.abort()
   life = undefined
   interaction.value = null
+  leaveAttention()
+  attentionRelease = undefined
+  attentionTarget = undefined
   releaseFeed()
   clearBallGesture()
   clearCatGesture()
@@ -343,7 +397,11 @@ function start(motion: CatMotion, action: CatInteraction | null, drop = 0, catDr
   const catLanding = !stationary && catDrop > .5 ? motion.landCat(catDrop, owner.signal) : undefined
   const before = [catLanding, action === 'tease' ? landing : undefined].filter(Boolean)
   const task = before.length ? Promise.all(before).then(perform) : perform()
-  void Promise.all([task, landing]).catch(error => {
+  finishOwned(owner, Promise.all([task, landing]))
+}
+
+function finishOwned(owner: AbortController, task: Promise<unknown>) {
+  void task.catch(error => {
     if (!owner.signal.aborted) console.warn('Home cat animation interrupted', error)
   }).finally(() => {
     if (life !== owner) return
@@ -404,7 +462,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="cat-header">
+  <div class="cat-header" @pointermove="watchPointer" @pointerleave="leaveAttention">
     <div ref="stage" class="home-cat" :class="{ 'feed-ready': feedReady }"
       :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms', '--cat-reaction': petReactionDuration + 'ms' }"
       data-pose="static" data-facing="right">
@@ -633,6 +691,18 @@ onBeforeUnmount(() => {
 .home-cat[data-pose='turn'][data-turn-from='left'] .turn-ready { transform: scaleX(-1); }
 .cat-turn-frames img { display: block; width: auto; max-width: none; height: 48px; animation: cat-turn-strip var(--cat-turn) steps(4) both; }
 @keyframes cat-turn-strip { from { transform: translateX(0); } to { transform: translateX(calc(96px - 100%)); } }
+
+/* A nearby pointer can call the cat's attention to the viewer without
+   moving the actor. Reuse the exact first half of the approved turn art,
+   then reverse it to resume the original direction. */
+.home-cat:is([data-pose='watch'], [data-pose='watch-return']) .turn-ready :is(.cat-sprite, .cat-detail) { display: none; }
+.home-cat:is([data-pose='watch'], [data-pose='watch-return']) .turn-ready .cat-turn-frames { display: block; }
+.home-cat:is([data-pose='watch'], [data-pose='watch-return']) .cat-turn-frames img {
+  animation: cat-watch-front calc(var(--cat-turn) / 2) steps(2) both;
+}
+.home-cat[data-pose='watch-return'] .cat-turn-frames img { animation-name: cat-watch-back; }
+@keyframes cat-watch-front { from { transform: translateX(0); } to { transform: translateX(-192px); } }
+@keyframes cat-watch-back { from { transform: translateX(-192px); } to { transform: translateX(0); } }
 
 .cat-feed { display: none; position: absolute; inset: 0; overflow: hidden; }
 .home-cat.feed-ready:is([data-pose='eating'], [data-pose='satisfied']) :is(.cat-sprite, .cat-detail) { display: none; }

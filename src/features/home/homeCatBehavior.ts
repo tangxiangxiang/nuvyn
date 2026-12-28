@@ -5,12 +5,13 @@ type DailyPose = typeof dailyPoses[number]
 export type CatAction = 'idle' | 'sit' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
 export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
-export type CatPose = Exclude<CatAction, 'play'> | 'nap' | 'held' | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
+export type CatPose = Exclude<CatAction, 'play'> | 'nap' | 'held' | 'watch' | 'watch-return' | 'sprint' | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
+export type CatAttention = CatDirection | 'front'
 export type YarnPose = 'sleep' | `yarn-${YarnAction}`
 
 const aliases = {
-  static: 'idle', turn: 'idle', sprint: 'run', petting: 'stretch', eating: 'crouch',
+  static: 'idle', turn: 'idle', watch: 'idle', 'watch-return': 'idle', sprint: 'run', petting: 'stretch', eating: 'crouch',
   satisfied: 'stretch', teasing: 'crouch', pounce: 'run',
 } as const
 
@@ -61,6 +62,15 @@ export function chooseCatTarget(position: number, limit: number, random = Math.r
   const right = limit - position >= Math.min(14, span)
   const direction = left && (!right || random() < .5) ? -1 : 1
   return clampCatPosition(position + direction * randomBetween(Math.min(17, span), span, random), limit)
+}
+
+/** Only a pointer in the kitten's immediate vicinity attracts attention.
+ * The center dead zone uses a front glance instead of a left/right flip. */
+export function chooseCatAttention(pointer: number, actor: number, actorWidth: number): CatAttention | undefined {
+  const delta = pointer - (actor + actorWidth / 2)
+  if (Math.abs(delta) > actorWidth / 2 + 68) return
+  if (Math.abs(delta) <= Math.min(16, actorWidth * .18)) return 'front'
+  return delta < 0 ? -1 : 1
 }
 
 export function chooseYarnAction(random = Math.random): YarnAction {

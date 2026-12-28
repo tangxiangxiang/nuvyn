@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import frames from '../cat-assets/frames.json'
 import {
-  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planBowlServing, planChase, planYarnPose,
+  chooseCatAction, chooseCatAttention, chooseCatTarget, clampCatPosition, chooseYarnAction, chooseYarnFollowup, planBowlServing, planChase, planYarnPose,
   planStride, spriteFor, yarnAnchor, type CatPose, type YarnPose,
 } from '../homeCatBehavior'
 
@@ -24,7 +24,7 @@ describe('Home cat behavior', () => {
   it('maps every pose and both recovery frames to distinct occupied atlas slots', () => {
     const yarnPoses: YarnPose[] = ['sleep', 'yarn-chase', 'yarn-tap', 'yarn-roll', 'yarn-tangled', 'yarn-carry']
     const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'sprint', 'turn', 'crouch', 'stretch',
-      'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', 'sit', 'nap', 'held', ...yarnPoses, ...dailyPoses]
+      'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', 'sit', 'nap', 'held', 'watch', 'watch-return', ...yarnPoses, ...dailyPoses]
     const used = new Set()
     for (const pose of poses) {
       const { frame, step } = spriteFor(pose)
@@ -44,6 +44,16 @@ describe('Home cat behavior', () => {
         expect(y).toBeLessThan(48 - 6.5)
       }
     }
+  })
+
+  it('gives attention only to a nearby pointer, using a center glance and clear side directions', () => {
+    expect(chooseCatAttention(148, 100, 96)).toBe('front')
+    expect(chooseCatAttention(132, 100, 96)).toBe('front')
+    expect(chooseCatAttention(131, 100, 96)).toBe(-1)
+    expect(chooseCatAttention(165, 100, 96)).toBe(1)
+    expect(chooseCatAttention(32, 100, 96)).toBe(-1)
+    expect(chooseCatAttention(31, 100, 96)).toBeUndefined()
+    expect(chooseCatAttention(265, 100, 96)).toBeUndefined()
   })
 
   it('projects a held dish into the reachable mouth ranges even on a short lane', () => {

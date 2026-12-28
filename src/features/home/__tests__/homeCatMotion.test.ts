@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { interact, live } from '../homeCatActions'
+import { interact, live, watch } from '../homeCatActions'
 import { createCatMotion, planYarnDrop, turnDuration } from '../homeCatMotion'
 
 function setup() {
@@ -23,6 +23,46 @@ function setup() {
 describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('returns from a front glance when the pointer leaves, without moving the actor or yarn', async () => {
+    const { stage, scene, cat, yarn } = setup()
+    const owner = new AbortController()
+    const release = new AbortController()
+    const initial = cat.style.transform
+    const ball = yarn.style.transform
+    const attention = watch(scene, 'front', release.signal, owner.signal)
+    expect(stage.dataset.pose).toBe('watch')
+    await vi.advanceTimersByTimeAsync(turnDuration / 2)
+    expect(stage.dataset.pose).toBe('watch')
+    release.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stage.dataset.pose).toBe('watch-return')
+    await vi.advanceTimersByTimeAsync(turnDuration / 2)
+    await attention
+    expect(stage.dataset.pose).toBe('idle')
+    expect(cat.style.transform).toBe(initial)
+    expect(yarn.style.transform).toBe(ball)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('turns toward a side pointer in place and cancels immediately for a direct interaction', async () => {
+    const { stage, scene, cat } = setup()
+    const owner = new AbortController()
+    const release = new AbortController()
+    const initial = cat.style.transform
+    const attention = watch(scene, -1, release.signal, owner.signal)
+    expect(stage.dataset.pose).toBe('turn')
+    await vi.advanceTimersByTimeAsync(turnDuration)
+    expect(stage.dataset.pose).toBe('idle')
+    expect(stage.dataset.facing).toBe('left')
+    expect(cat.style.transform).toBe(initial)
+    owner.abort()
+    scene.reset()
+    scene.pose('petting')
+    await expect(attention).rejects.toBe(owner.signal.reason)
+    expect(stage.dataset.pose).toBe('petting')
+    expect(vi.getTimerCount()).toBe(0)
+  })
 
   it('bounds native movement and sprite playback to the same complete strides, even for a one-stride walk', async () => {
     vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
