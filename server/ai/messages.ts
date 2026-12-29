@@ -25,7 +25,7 @@ import { parseFinanceActivity, type FinanceActivity } from '../../shared/ledgerA
 // envelopes are still readable but new turns always write v: 2 so the
 // on-disk shape converges after a few turns.
 import type { Database as DatabaseT } from 'better-sqlite3'
-import type { Message } from '../../src/lib/ai-api.js'
+import type { Message } from '../../shared/aiProtocol.js'
 
 function rowToMessage(r: any): Message {
   return {

@@ -6,120 +6,17 @@
  * user is looking at plus its stable same-moment identity — and that
  * snapshot (never a later re-read) is what the AI receives for the turn.
  *
- * This module is the pure contract: types + a synchronous resolver. It has
+ * This module is the synchronous resolver for the shared wire contract. It has
  * no Vue imports, no HTTP, no `nextTick`; Edit-10.2 wires it into
  * `VaultContext.ai.capture()` and Edit-10.3 transports it to the server.
  */
 
-import type { ExternalChangeKind, SaveStatus } from '../../components/vault/tabs'
-import type { DraftRecoveryDecisionKind } from './draft-recovery/draftRecoveryDecision'
+import type {
+  AiDocumentContext, AiDiffContext, AiRecoveryContext, AiLiveContextSnapshot,
+} from '../../../shared/aiProtocol'
+import type { ExternalChangeKind, SaveStatus, DraftRecoveryDecisionKind } from '../../../shared/noteEditorState'
+export type { AiDocumentContext, AiDiffContext, AiRecoveryContext, AiLiveContextSnapshot } from '../../../shared/aiProtocol'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
-
-// ─── Snapshot types (client → server wire contract, v: 1) ──────────
-
-export interface AiDocumentContext {
-  v: 1
-  kind: 'document'
-  capturedAt: number
-  vaultId: string
-  workspaceTabId: string
-
-  /** documentId, path and raw are copied from the SAME tab snapshot. */
-  identity: {
-    documentId: string
-    path: string
-  }
-
-  title: string
-  /** Live editor buffer. The empty string is a legal body. */
-  raw: string
-
-  revision: number
-  savedRevision: number
-  dirty: boolean
-  saveStatus: SaveStatus
-
-  /** Present while an external change conflicts with the buffer. */
-  external?: {
-    kind: ExternalChangeKind
-    raw: string | null
-  }
-}
-
-export interface AiDiffContext {
-  v: 1
-  kind: 'diff'
-  capturedAt: number
-  vaultId: string
-  workspaceTabId: string
-  readOnly: true
-
-  identity: {
-    path: string
-    revisionId: string
-    revisionTime: number
-    /** The live editor tab's documentId for the same path, or null. */
-    currentDocumentId: string | null
-  }
-
-  title: string
-
-  before: {
-    raw: string
-    source: 'history'
-  }
-
-  after: {
-    raw: string
-    source: 'live-editor' | 'comparison-snapshot'
-    dirty: boolean
-  }
-}
-
-export interface AiRecoveryContext {
-  v: 1
-  kind: 'recovery'
-  capturedAt: number
-  vaultId: string
-  workspaceTabId: string
-  readOnly: true
-
-  /**
-   * identity.documentId is the DRAFT's documentId. On identity-mismatch the
-   * disk side carries its own documentId in `disk.documentId` — both are
-   * preserved so the model can see that the path now belongs to someone
-   * else.
-   */
-  identity: {
-    recoveryId: string
-    documentId: string
-    path: string
-    source: 'primary' | 'conflict'
-  }
-
-  title: string
-  decisionKind: DraftRecoveryDecisionKind
-  view: 'content' | 'diff'
-
-  draft: {
-    raw: string
-  }
-
-  /**
-   * Present only when the effective view is 'diff'. Content view shows
-   * the draft alone, so no disk body travels with it; a diff view whose
-   * disk side is not readable downgrades to content and drops this block.
-   */
-  disk?: {
-    documentId: string | null
-    raw: string
-  }
-}
-
-export type AiLiveContextSnapshot =
-  | AiDocumentContext
-  | AiDiffContext
-  | AiRecoveryContext
 
 // ─── Capture result ────────────────────────────────────────────────
 

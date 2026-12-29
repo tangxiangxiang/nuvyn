@@ -378,6 +378,8 @@ for (const width of [1280, 430]) {
   })
 }
 
+test.describe('Ledger Import Workspace', () => {
+  test.use({ locale: 'zh-CN' })
 for (const width of [1440, 430]) {
   test(`Ledger import workspace verifies saved backup and applies real proposal at ${width}px`, async ({ page }) => {
     test.setTimeout(180_000)
@@ -433,6 +435,9 @@ for (const width of [1440, 430]) {
     await openExchange()
     const workspace = page.getByTestId('ledger-import-workspace')
     await expect(workspace).toBeVisible()
+    if (process.env.LEDGER_IMPORT_SCREENSHOTS) {
+      await page.screenshot({ path: path.join(process.env.LEDGER_IMPORT_SCREENSHOTS, `exchange-${width}.png`) })
+    }
     const exportEvent = page.waitForEvent('download')
     await workspace.getByTestId('ledger-import-export').click()
     const downloaded = await exportEvent
@@ -446,7 +451,14 @@ for (const width of [1440, 430]) {
         ...(destination ? [{ kind: 'category', id: destination.id, expectedVersion: destination.version, name: 'Final category' }] : [])],
       categoryMappings: destination ? [{ fromCategoryId: categories[0].id, toCategoryId: destination.id }] : [] }
     const proposalFile = { name: 'changes.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(proposal)) }
+    // Invalid proposals must leave Preview disabled; a valid replacement enables it.
+    const fileChooser = page.waitForEvent('filechooser')
+    await workspace.locator('.drop').click()
+    await (await fileChooser).setFiles({ name: 'empty.json', mimeType: 'application/json', buffer: Buffer.alloc(0) })
+    await expect(workspace.getByTestId('ledger-import-error')).toContainText('非空 JSON')
+    await expect(workspace.getByTestId('ledger-import-preview')).toBeDisabled()
     await workspace.getByTestId('ledger-import-file').setInputFiles(proposalFile)
+    await expect(workspace.getByTestId('ledger-import-preview')).toBeEnabled()
     await workspace.getByTestId('ledger-import-preview').click()
     await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
     await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
@@ -483,7 +495,7 @@ for (const width of [1440, 430]) {
     await expect(workspace.getByTestId('ledger-import-error')).toContainText('备份验证失败', { timeout: 45_000 })
     await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
     // Actual complete instance export, downloaded independently, then uploaded.
-    await workspace.getByText('尚无备份？Create Backup', { exact: true }).click()
+    await workspace.getByText('尚无备份？创建备份', { exact: true }).click()
     await workspace.getByTestId('ledger-import-backup-create').click()
     await workspace.getByLabel('备份创建账户密码', { exact: true }).fill(sourcePassword, { timeout: 45_000 })
     await workspace.getByLabel('备份创建包密码', { exact: true }).fill(packagePassword)
@@ -500,7 +512,7 @@ for (const width of [1440, 430]) {
     // No horizontal document overflow on the 430px view.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
     if (process.env.LEDGER_IMPORT_SCREENSHOTS) {
-      await workspace.locator('.workspace-heading').scrollIntoViewIfNeeded()
+      await workspace.locator('.settings-section-header').scrollIntoViewIfNeeded()
       await page.screenshot({ path: path.join(process.env.LEDGER_IMPORT_SCREENSHOTS, `preview-${width}.png`) })
       await workspace.getByTestId('ledger-import-apply').scrollIntoViewIfNeeded()
       await page.screenshot({ path: path.join(process.env.LEDGER_IMPORT_SCREENSHOTS, `confirm-${width}.png`) })
@@ -520,7 +532,7 @@ for (const width of [1440, 430]) {
       await workspace.getByTestId('ledger-import-apply').click()
       await expect(workspace.getByTestId('ledger-import-state')).toContainText('预检需要更新', { timeout: 45_000 })
       expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Before 0', version: rows[0].version })
-      await workspace.getByText('Preview', { exact: true }).click()
+      await workspace.getByText('差异预览', { exact: true }).click()
       await workspace.getByRole('button', { name: '重新预检' }).click()
       await expect(workspace.getByTestId('ledger-import-state')).toContainText('备份已验证', { timeout: 45_000 })
       await expect(workspace.getByTestId('ledger-import-apply')).toBeDisabled()
@@ -546,7 +558,7 @@ for (const width of [1440, 430]) {
       await openExchange()
       await expect(workspace.getByTestId('ledger-import-state')).toContainText('结果不确定')
       await workspace.getByTestId('ledger-import-file').setInputFiles(proposalFile)
-      await workspace.getByRole('button', { name: 'History', exact: true }).press('Enter')
+      await workspace.getByRole('button', { name: '导入结果', exact: true }).press('Enter')
       await expect(workspace.getByTestId('ledger-import-replay')).toBeEnabled()
       const replayRequest = page.waitForRequest(r => r.url().endsWith('/api/ledger/exchange-apply'))
       await workspace.getByTestId('ledger-import-replay').click()
@@ -574,12 +586,12 @@ for (const width of [1440, 430]) {
       const nextProposal = { ...proposal, categoryMappings: [], baseline: { fingerprint: latest.fingerprint, sourceLedgerId: latest.state.sourceLedgerId },
         changes: [{ kind: 'transaction', id: rows[0].id, expectedVersion: rows[0].version + 1, fields: { payee: 'Never write' } }] }
       const nextFile = { ...proposalFile, buffer: Buffer.from(JSON.stringify(nextProposal)) }
-      await workspace.getByText('Exchange', { exact: true }).click()
+      await workspace.getByText('账本交换', { exact: true }).click()
       await workspace.getByTestId('ledger-import-file').setInputFiles(nextFile)
       await expect(workspace.getByTestId('ledger-import-receipt')).toHaveCount(0)
       await workspace.getByTestId('ledger-import-preview').click()
       await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
-      await workspace.getByText('Exchange', { exact: true }).click()
+      await workspace.getByText('账本交换', { exact: true }).click()
       await workspace.getByRole('button', { name: '清空提案' }).click()
       expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Organized 0', version: rows[0].version + 1 })
       await workspace.getByTestId('ledger-import-file').setInputFiles(nextFile)
@@ -595,3 +607,4 @@ for (const width of [1440, 430]) {
     }
   })
 }
+})

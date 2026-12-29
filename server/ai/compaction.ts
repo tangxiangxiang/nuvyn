@@ -1,7 +1,7 @@
 import { estimateMessageTokens, estimateRequestTokens, estimateTextTokens, financeRuntimeBudget, resolveAiModelCapabilities, type FinanceRuntimeBudget } from './finance-context.js'
 import type { AiRuntimeConfig } from './settings.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import type { Message } from '../../src/lib/ai-api.js'
+import type { Message } from '../../shared/aiProtocol.js'
 import { generateText } from './llm.js'
 import * as messages from './messages.js'
 import * as sessions from './sessions.js'

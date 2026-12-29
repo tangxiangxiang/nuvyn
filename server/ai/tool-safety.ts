@@ -38,7 +38,7 @@
 // any message.
 import fs from 'node:fs'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import type { AiLiveContextSnapshot } from '../../src/composables/vault/aiLiveContext.js'
+import type { AiLiveContextSnapshot } from '../../shared/aiProtocol.js'
 import type { ChatContext } from './chat.js'
 import { getDocumentMetadata } from '../documentMetadata.js'
 import { filePathFor, normalizeLogicalContentPath } from '../paths.js'

@@ -34,7 +34,7 @@ import { getAiRuntimeConfig, type AiRuntimeConfig } from './settings.js'
 // buildSystemPrompt is a free function so the tests can exercise
 // it without standing up an SDK mock.
 import type { Database as DatabaseT } from 'better-sqlite3'
-import type { AiLiveContextSnapshot } from '../../src/composables/vault/aiLiveContext.js'
+import type { AiLiveContextSnapshot } from '../../shared/aiProtocol.js'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { AiContextLimitError, ChatError, providerContextLimit } from './errors.js'

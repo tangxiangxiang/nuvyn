@@ -29,9 +29,8 @@
 //   - union membership runs through exhaustive Record<Union, true>
 //     tables: a client union member missing server-side is a
 //     typecheck error, not a silent accept
-import type { AiLiveContextSnapshot } from '../../src/composables/vault/aiLiveContext.js'
-import type { ExternalChangeKind, SaveStatus } from '../../src/components/vault/tabs.js'
-import type { DraftRecoveryDecisionKind } from '../../src/composables/vault/draft-recovery/draftRecoveryDecision.js'
+import type { AiLiveContextSnapshot } from '../../shared/aiProtocol.js'
+import type { ExternalChangeKind, SaveStatus, DraftRecoveryDecisionKind } from '../../shared/noteEditorState.js'
 import { normalizeLogicalContentPath } from '../paths.js'
 
 /** Hard cap on the serialized snapshot: UTF-8 bytes of JSON.stringify. */

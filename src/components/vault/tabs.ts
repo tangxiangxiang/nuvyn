@@ -1,8 +1,7 @@
 import type { PostDetail } from '../../lib/api'
 import type { DocumentSavePresentation } from '../../composables/vault/editor-tabs/savePresentation'
-
-export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'offline' | 'external'
-export type ExternalChangeKind = 'modified' | 'deleted' | 'unreadable'
+import type { SaveStatus, ExternalChangeKind } from '../../../shared/noteEditorState'
+export type { SaveStatus, ExternalChangeKind } from '../../../shared/noteEditorState'
 export type TabMode = 'preview' | 'pinned'
 
 export interface OpenPostOptions {

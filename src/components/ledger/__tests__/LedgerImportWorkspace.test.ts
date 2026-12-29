@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useI18n } from '../../../composables/useI18n'
 import LedgerImportWorkspace from '../LedgerImportWorkspace.vue'
 import { readImportRecovery, saveImportRecovery, type ImportRecovery } from '../../../features/ledger/importWorkspaceRecovery'
 import { applyLedgerChangeSet } from '../../../features/ledger/api'
@@ -37,6 +38,7 @@ const pending: ImportRecovery = {
 }
 
 beforeEach(() => {
+  useI18n().setLocale('zh')
   sessionStorage.clear()
   auth.state.value = 'authenticated'
   auth.transitionKind.value = null
@@ -45,6 +47,28 @@ beforeEach(() => {
 })
 
 describe('embedded Ledger import recovery', () => {
+  it('localizes the workspace and disables Preview for an invalid file in both languages', async () => {
+    const wrapper = mount(LedgerImportWorkspace)
+    try {
+      expect(wrapper.text()).toContain('等待提案')
+      expect(wrapper.text()).toContain('账本交换')
+      expect(wrapper.text()).not.toContain('Create Backup')
+      const input = wrapper.get<HTMLInputElement>('[data-testid="ledger-import-file"]')
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [new File([], 'empty.json')] })
+      await input.trigger('change')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="ledger-import-preview"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-testid="ledger-import-error"]').text()).toContain('非空 JSON')
+      useI18n().setLocale('en')
+      await nextTick()
+      expect(wrapper.get('[data-testid="ledger-import-state"]').text()).toBe('Awaiting proposal')
+      expect(wrapper.text()).toContain('Exchange')
+      await input.trigger('change')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="ledger-import-error"]').text()).toContain('non-empty JSON change set')
+      expect(wrapper.get('[data-testid="ledger-import-preview"]').attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount(); useI18n().setLocale('zh') }
+  })
   it('reopens only after a cancelled transition and preserves an unresolved request without replaying it', async () => {
     saveImportRecovery(1, pending)
     const instance = ref(0)

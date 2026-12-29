@@ -8,6 +8,7 @@ import { useI18n } from '../../composables/useI18n'
 import { getCurrentLedgerBudgetExpenses } from '../ledger/api'
 import { LedgerApiError } from '../ledger/ledgerErrors'
 import { formatLedgerMoney } from '../ledger/money'
+import { ledgerBudgetDisplayBounds } from '../ledger/time'
 import LedgerAccountIcon from '../../components/ledger/LedgerAccountIcon.vue'
 
 const props = defineProps<{ cycle: LedgerBudgetCycle; snapshot: string; categoryId?: string }>()
@@ -26,6 +27,7 @@ const groups = computed(() => {
   }
   return [...grouped].map(([date, rows]) => ({ date, rows, amountMinor: totals.get(date)! }))
 })
+const displayCycle = computed(() => ledgerBudgetDisplayBounds(props.cycle))
 const criteria = computed(() => ({ from: props.cycle.start, to: props.cycle.end }))
 const loading = ref(true)
 const failed = ref(false)
@@ -130,9 +132,9 @@ function amount(minor: number, currency: string): string {
 <template>
   <div class="expense-details">
     <div class="expense-summary">
-      <p class="expense-period" data-testid="budget-expense-detail-cycle">
-        <time :datetime="cycle.start">{{ cycle.start.replaceAll('-', '.') }}</time>
-        — <time :datetime="cycle.end">{{ cycle.end.replaceAll('-', '.') }}</time>
+      <p class="expense-period" data-testid="budget-expense-detail-cycle" :title="displayCycle.endExclusive ? t('ledger.budget.range_end_exclusive') : undefined">
+        <time :datetime="displayCycle.start">{{ displayCycle.start.replaceAll('-', '.') }}</time>
+        — <time :datetime="displayCycle.end">{{ displayCycle.end.replaceAll('-', '.') }}</time>
       </p>
       <strong v-if="data" class="expense-total" data-testid="budget-expense-detail-total">{{ money(data.totalMinor, data.budget.currency) }}</strong>
     </div>

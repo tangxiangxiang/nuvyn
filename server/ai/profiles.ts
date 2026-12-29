@@ -13,7 +13,7 @@ import {
   resolveExistingMasterKey, resolveOrCreateMasterKey,
   type AiRuntimeConfig,
   type SaveAiSettingsInput, type StoredAiSettings,
-} from './settings.js'
+} from './settingsStorage.js'
 
 interface ProfileRow {
   id: string

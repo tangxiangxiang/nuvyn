@@ -3,7 +3,7 @@
 // an in-memory DB. The `rowToSession` mapper handles the SQL
 // snake_case → TS camelCase translation.
 import type { Database as DatabaseT } from 'better-sqlite3'
-import type { AiThreadScope, Session } from '../../src/lib/ai-api.js'
+import type { AiThreadScope, Session } from '../../shared/aiProtocol.js'
 
 function threadKey(scope: AiThreadScope): string {
   const identity = scope.kind === 'document' ? scope.documentId : ''

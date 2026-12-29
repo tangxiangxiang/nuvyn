@@ -1,66 +1,14 @@
-import type { FinanceActivity, FinanceActivityEvent, FinanceAgentProgress } from '../../shared/ledgerAiAnalysis'
-// Wire types + typed fetch wrappers for /api/ai/*. The shapes
-// (Session, Message) are the single source of truth — the server
-// imports them via `from '../../src/lib/ai-api.js'` and the
-// components import them from this file.
-import type { AiLiveContextSnapshot } from '../composables/vault/aiLiveContext'
+import type { FinanceActivityEvent, FinanceAgentProgress } from '../../shared/ledgerAiAnalysis'
+// Typed fetch wrappers for /api/ai/*. Shared types are authoritative.
+import type {
+  Session, AiThreadScope, AiThreadState, Message, ToolCallRecord, AiLiveContextSnapshot,
+} from '../../shared/aiProtocol'
+export type { Session, AiThreadScope, AiThreadState, Message, AssistantBlocks, ToolCallRecord } from '../../shared/aiProtocol'
 import { authFetch } from './auth-session'
 import type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
 export type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
 import type { CustomFinanceSkillMetadata, FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
 export type { FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
-export interface Session {
-  id: number
-  title: string
-  createdAt: number
-  updatedAt: number
-}
-
-export type AiThreadScope =
-  | { kind: 'document'; vaultId: string; documentId: string; path: string; title: string }
-  | { kind: 'workspace'; vaultId: string }
-
-export interface AiThreadState {
-  session: Session | null
-  messages: Message[]
-}
-
-export interface Message {
-  id: number
-  sessionId: number
-  role: 'user' | 'assistant'
-  content: string
-  createdAt: number
-  // When the assistant used tools, the server persists a JSON
-  // envelope into `content`. After history load, the client may
-  // rehydrate it into the structured shape for the panel to render
-  // per-tool cards. The SSE stream does not set this — it streams
-  // individual tool_use / tool_result events instead.
-  blocks?: AssistantBlocks
-}
-
-// Structured representation of a tool-using assistant turn. Loaded
-// from the JSON envelope in the DB content column. Kept loose
-// (string-keyed) on purpose — the client doesn't need the full
-// Anthropic content-block shape, just enough to render a tool card.
-export interface AssistantBlocks {
-  v: 1
-  text: string
-  toolCalls: ToolCallRecord[]
-  financeActivity?: FinanceActivity[]
-  cancelled?: true
-  interrupted?: true
-}
-
-export interface ToolCallRecord {
-  id: string
-  name: string
-  input: Record<string, unknown>
-  // Only optimistic tool_use records are pending. Persisted results (including
-  // legacy empty results) are complete; tool_result replaces this placeholder.
-  result: { content: string; is_error: boolean; pending?: boolean }
-}
-
 export function toolCallStatus(call: ToolCallRecord): 'pending' | 'success' | 'error' {
   if (call.result.is_error) return 'error'
   return call.result.pending ? 'pending' : 'success'
@@ -143,8 +91,7 @@ export interface ChatRequest {
   // The server validates it strictly and injects it into THIS run's
   // system prompt only — never persisted, never echoed over SSE.
   // When absent, the key is omitted from the JSON body entirely
-  // (never null). Type-only import: the wire types stay free of any
-  // runtime dependency on the capture module.
+  // (never null). Shared wire types have no dependency on the capture module.
   liveContext?: AiLiveContextSnapshot
 }
 

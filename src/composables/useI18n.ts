@@ -1,9 +1,8 @@
 // Minimal i18n: a tiny `t(key)` lookup with a per-locale string table.
 // Locale is detected from navigator.language and cached for the
-// session. The composable is intentionally small — Nuvyn is a
-// self-use app with most strings hardcoded in Chinese, so this
-// composable only covers the strings we've decided to translate
-// (currently the AI panel, History/Diff workspace, and file explorer).
+// session. Workspaces use this shared lookup for localized UI copy.
+// Larger feature dictionaries can be registered with STRINGS rather
+// than introducing independent locale state.
 //
 // Usage:
 //   const { t } = useI18n()
@@ -18,6 +17,7 @@
 // than rendering as empty).
 
 import { shortcutStrings } from '../features/shortcuts/strings'
+import { ledgerImportStrings } from '../features/ledger/importStrings'
 import { ref } from 'vue'
 
 type Locale = 'zh' | 'en'
@@ -25,6 +25,7 @@ type Strings = Record<string, Record<Locale, string>>
 
 const STRINGS: Strings = {
   ...shortcutStrings,
+  ...ledgerImportStrings,
   'note.route_missing': { zh: '这篇笔记不存在', en: 'This note does not exist' },
   'note.route_unavailable': { zh: '暂时无法打开笔记', en: 'This note could not be opened' },
   'note.route_back': { zh: '返回笔记', en: 'Back to Note' },

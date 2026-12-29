@@ -1,4 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill'
+import type { LedgerBudgetCycle } from '../../../shared/ledgerBudget'
 import type { LedgerPeriodName } from '../../../shared/ledgerProtocol'
 
 function pad(value: number): string {
@@ -174,4 +175,16 @@ export function formatLedgerDate(
 
 export function browserTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+}
+
+/** Display-only half-open budget interval. Persistence and filters keep the inclusive end. */
+export function ledgerBudgetDisplayBounds(cycle: LedgerBudgetCycle) {
+  const following = Temporal.PlainDate.from(cycle.end).add({ days: 1 })
+  const endExclusive = following.year <= 9999
+  return { start: cycle.start, end: endExclusive ? following.toString() : cycle.end, endExclusive }
+}
+
+export function formatLedgerBudgetCycle(cycle: LedgerBudgetCycle): string {
+  const { start, end } = ledgerBudgetDisplayBounds(cycle)
+  return `${start.replaceAll('-', '.')} — ${end.replaceAll('-', '.')}`
 }

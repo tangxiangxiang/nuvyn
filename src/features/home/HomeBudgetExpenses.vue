@@ -13,6 +13,7 @@ import HomeBudgetExpenseDetails from './HomeBudgetExpenseDetails.vue'
 import HomeBudgetRing from './HomeBudgetRing.vue'
 import LedgerAccountIcon from '../../components/ledger/LedgerAccountIcon.vue'
 import { formatLedgerMoney } from '../ledger/money'
+import { formatLedgerBudgetCycle } from '../ledger/time'
 import { AppShellContextKey } from '../../composables/appShellContext'
 
 const auth = useAuth()
@@ -174,7 +175,7 @@ onBeforeUnmount(() => {
       <header class="home-panel-heading">
         <h2 id="home-budget-title">{{ t('ledger.budget.title') }}</h2>
         <div class="budget-actions">
-          <span v-if="budget" :title="budget.nextStart ? t('ledger.budget.range_end_exclusive') : undefined">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ (budget.nextStart ?? budget.cycle.end).replaceAll('-', '.') }}</span>
+          <span v-if="budget" :title="budget.nextStart ? t('ledger.budget.range_end_exclusive') : undefined">{{ formatLedgerBudgetCycle(budget.cycle) }}</span>
           <NTooltip :disabled="!canHover">
             <template #trigger>
               <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="shell?.openLedgerBudgetSettings?.()">

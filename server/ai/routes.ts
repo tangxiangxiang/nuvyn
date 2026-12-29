@@ -68,7 +68,7 @@ import {
   SUPPORTED_PROVIDERS,
   type Provider,
 } from './settings.js'
-import type { AssistantBlocks, AiThreadScope, Message } from '../../src/lib/ai-api.js'
+import type { AssistantBlocks, AiThreadScope, Message } from '../../shared/aiProtocol.js'
 import profileRoutes from './profileRoutes.js'
 import {
   AiProfileError,

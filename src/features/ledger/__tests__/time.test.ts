@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import {
+  formatLedgerBudgetCycle,
+  ledgerBudgetDisplayBounds,
   formatLedgerDateTime,
   formatLedgerPeriodLabel,
   formatLedgerPeriodPickerLabel,
@@ -144,5 +146,19 @@ describe('Ledger timezone presentation boundary', () => {
 
     expect(localDateTimeInputFromInstant(1772955000000, 'America/New_York')).toBe('2026-03-08T03:30')
     expect(localDateTimeInputFromInstant(1793511000000, 'America/New_York')).toBe('2026-11-01T01:30')
+  })
+})
+
+describe('budget interval presentation', () => {
+  it.each([
+    [{ start: '2026-12-20', end: '2027-01-19' }, '2026.12.20 — 2027.01.20', true],
+    [{ start: '2028-02-01', end: '2028-02-29' }, '2028.02.01 — 2028.03.01', true],
+    [{ start: '2026-02-28', end: '2026-03-30' }, '2026.02.28 — 2026.03.31', true],
+    [{ start: '9999-12-01', end: '9999-12-31' }, '9999.12.01 — 9999.12.31', false],
+  ] as const)('formats %o without changing the original inclusive dates', (cycle, label, exclusive) => {
+    const before = { ...cycle }
+    expect(formatLedgerBudgetCycle(cycle)).toBe(label)
+    expect(ledgerBudgetDisplayBounds(cycle).endExclusive).toBe(exclusive)
+    expect(cycle).toEqual(before)
   })
 })

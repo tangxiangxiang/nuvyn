@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LedgerExchangeChangeSet, LedgerExchangeSnapshot } from '../../../../shared/ledgerExchange'
 import type { LedgerImportApplyResult, LedgerImportBackupProof, LedgerImportPlan } from '../../../../shared/ledgerImport'
 import { LedgerApiError } from '../ledgerErrors'
+import { useI18n } from '../../../composables/useI18n'
 import { useLedgerImportWorkspace } from '../importWorkspace'
 import { readImportRecovery, recoveryStorageKey } from '../importWorkspaceRecovery'
 import * as api from '../api'
@@ -32,6 +33,7 @@ function setup() {
   return { workspace, wrapper }
 }
 beforeEach(() => {
+  useI18n().setLocale('zh')
   sessionStorage.clear(); ownerCurrent = true; vi.resetAllMocks()
   vi.mocked(api.previewLedgerChangeSet).mockResolvedValue(plan)
   vi.mocked(api.getLedgerExchange).mockResolvedValue(snapshot)
@@ -43,6 +45,27 @@ async function ready(workspace: ReturnType<typeof useLedgerImportWorkspace>) {
   await workspace.verifyBackup(backup, 'owner password', 'package password')
 }
 describe('Ledger import workspace', () => {
+  it('rejects invalid-size or unreadable proposals and enables preview only after a valid replacement', async () => {
+    const { wrapper, workspace: w } = setup()
+    const empty = new File([], 'empty.json')
+    const tooLarge = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'oversized.json')
+    const unreadable = Object.assign(new File(['{}'], 'unreadable.json'), { arrayBuffer: async () => { throw new Error('read failed') } })
+    for (const candidate of [empty, tooLarge, unreadable]) {
+      await w.selectFile(candidate)
+      expect(w.file.value).toBeUndefined()
+      expect(w.state.value).toBe('Empty')
+      expect(w.error.value).toBeTruthy()
+      expect(w.canPreview.value).toBe(false)
+      await w.preview()
+      expect(api.previewLedgerChangeSet).not.toHaveBeenCalled()
+    }
+    await w.selectFile(file())
+    expect(w.canPreview.value).toBe(true)
+    await w.preview()
+    expect(api.previewLedgerChangeSet).toHaveBeenCalledTimes(1)
+    expect(w.state.value).toBe('BackupRequired')
+    wrapper.unmount()
+  })
   it('requires server preview, proof and explicit Apply; rapid duplicate actions send once', async () => {
     const { wrapper, workspace: w } = setup()
     await w.selectFile(file())

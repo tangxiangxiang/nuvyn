@@ -1,4 +1,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { useI18n } from '../../composables/useI18n'
+import { ledgerImportStrings } from './importStrings'
 import type { LedgerExchangeChangeSet, LedgerExchangeSnapshot } from '../../../shared/ledgerExchange'
 import type { LedgerImportApplyResult, LedgerImportBackupProof, LedgerImportPlan } from '../../../shared/ledgerImport'
 import { captureAuthSessionGeneration } from '../../lib/auth-session'
@@ -20,39 +22,16 @@ const previewCodes = new Set(['ledger-exchange-preview-expired', 'ledger-exchang
 const definiteApplyFailure = new Set([...staleCodes, ...previewCodes, 'ledger-exchange-backup-stale',
   'ledger-exchange-no-changes', 'ledger-exchange-apply-failed', 'ledger-version-conflict',
   'ledger-exchange-mapping-conflict', 'ledger-exchange-field-forbidden', 'ledger-exchange-deduction-invalid'])
-const messages: Record<string, string> = {
-  'ledger-validation-failed': '文件格式、版本或字段不正确。请按 Change Set v1 协议修正文件。',
-  'ledger-exchange-unsupported-version': '不支持此交换协议版本。请生成 Change Set v1 文件。',
-  'ledger-exchange-limit': '文件、交易数量或账本容量超过协议限制。请缩小整理范围或检查账本大小。',
-  'ledger-exchange-baseline-stale': '账本已变化。重新导出 Exchange 并整理新提案。',
-  'ledger-exchange-source-mismatch': '提案来自其他账本。重新导出当前账本。',
-  'ledger-exchange-mapping-conflict': '分类映射存在冲突，请检查源分类和目标分类。',
-  'ledger-exchange-field-forbidden': '提案包含不允许整理的字段，请修改提案。',
-  'ledger-exchange-deduction-invalid': '扣减项目不匹配，请保留原 ID 和金额。',
-  'ledger-exchange-invariant': '财务或数据对账未通过，不能继续导入。',
-  'ledger-exchange-backup-invalid': '完整备份验证失败。请检查文件、备份密码和实例配对。',
-  'ledger-exchange-backup-stale': '备份证明已过期或与当前账本不匹配。重新验证已保存备份；不匹配时生成新备份。',
-  'ledger-exchange-backup-unavailable': '备份验证暂不可用。检查实例迁移配置和可用空间。',
-  'ledger-exchange-preview-expired': '预检已过期，请重新预检并确认。',
-  'ledger-exchange-confirmation-mismatch': '计划指纹变化，请重新预检并确认。',
-  'ledger-exchange-no-changes': '没有有效修改，无需导入。',
-  'ledger-exchange-cancelled': '操作已取消，请检查当前状态后重试。',
-  'ledger-exchange-apply-failed': '导入事务已回滚，没有提交修改。',
-  'ledger-exchange-instance-changed': '实例或会话发生变化。请重新认证并确认实例，禁止跨实例重放。',
-  'ledger-version-conflict': '记录版本已发生变化，请重新导出及预检。',
-  'ledger-idempotency-conflict': '原请求标识存在冲突。请保留原文件与请求标识，核查结果，不要开启新导入。',
-  'ledger-write-busy': '账本正在执行其他写入，请稍后重试。',
-  'ledger-network-error': '网络请求中断，请确认网络状态后重试。',
-  'auth-session-required': '会话已失效，请重新登录。',
-  'invalid-credentials': '账户密码错误，请重新输入。',
-  'auth-rate-limited': '认证请求过于频繁，请稍后重试。',
-}
 export function importErrorMessage(error: unknown): string {
-  if (error instanceof LedgerApiError) return messages[error.code] ?? '操作未完成，请检查输入并重试（' + error.code + '）。'
-  return '操作未完成，请检查文件或浏览器存储权限后重试。'
+  const { t } = useI18n()
+  if (error instanceof LedgerApiError) return Object.hasOwn(ledgerImportStrings, `ledger.import.error.${error.code}`)
+    ? t(`ledger.import.error.${error.code}`)
+    : t('ledger.import.error.unknown_code', { code: error.code })
+  return t('ledger.import.error.unknown')
 }
 
 export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => boolean) {
+  const { t } = useI18n()
   const state = ref<ImportWorkspaceState>('Empty')
   const file = shallowRef<File>()
   const snapshot = shallowRef<LedgerExchangeSnapshot>()
@@ -72,6 +51,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
   const current = () => !disposed && isOwnerCurrent() && captureAuthSessionGeneration() === epoch
   const sameBaseline = (s: LedgerExchangeSnapshot, p: LedgerImportPlan) =>
     s.fingerprint === p.baseline.fingerprint && s.state.sourceLedgerId === p.baseline.sourceLedgerId
+  const canPreview = computed(() => !!file.value && !!selectedHash.value && !pending.value && !busy.value && !storageBlocked.value)
   const canApply = computed(() => !busy.value && !pending.value && !storageBlocked.value
     && state.value === 'BackupVerified' && plan.value?.overview.canContinue === true
     && plan.value.overview.blockers === 0 && plan.value.reconciliation.equal === true && !!proof.value)
@@ -80,7 +60,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
   try {
     pending.value = readImportRecovery(ownerId) ?? undefined
     if (pending.value) state.value = 'ApplyUncertain'
-  } catch { storageBlocked.value = true; error.value = '无法读取安全恢复记录；为避免重复导入，已禁用写入。' }
+  } catch { storageBlocked.value = true; error.value = t('ledger.import.recovery_read_failed') }
 
   function invalidate() {
     plan.value = undefined; proof.value = undefined; snapshot.value = undefined
@@ -110,7 +90,12 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
     if (!pending.value) { invalidate(); receipt.value = undefined; state.value = next ? 'ExchangeLoaded' : 'Empty' }
     error.value = ''
     if (!next) return
-    if (next.size === 0 || next.size > proposalMaxBytes) { error.value = '请选择不超过 2 MiB 的非空 Change Set JSON 文件。'; return }
+    if (next.size === 0 || next.size > proposalMaxBytes) {
+      file.value = undefined
+      if (!pending.value) state.value = 'Empty'
+      error.value = t('ledger.import.invalid_file')
+      return
+    }
     // In recovery mode, accept only exact bytes of the previously server-
     // validated file. Never run a fresh preview or replace its confirmation.
     await run(async () => {
@@ -119,17 +104,20 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
     }, ({ digest, bytes }) => {
       selectedHash.value = digest
       if (pending.value) {
-        if (digest !== pending.value.fileHash) { error.value = '请选择发起原导入时完全相同的 Change Set 文件。'; return }
+        if (digest !== pending.value.fileHash) { error.value = t('ledger.import.wrong_file'); return }
         try {
           const proposal = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
           recoveryApplyRequest(pending.value, proposal)
           admittedProposal = proposal
-        } catch { error.value = '原提案与恢复记录不一致，请核对原请求。'; selectedHash.value = '' }
+        } catch { error.value = t('ledger.import.file_mismatch'); selectedHash.value = '' }
       }
+    }, () => {
+      file.value = undefined
+      if (!pending.value) state.value = 'Empty'
     })
   }
   async function preview() {
-    if (!file.value || !selectedHash.value || pending.value || busy.value || storageBlocked.value) return
+    if (!canPreview.value || !current() || !file.value) return
     const source = file.value
     const previousProof = proof.value, previousPlan = plan.value
     invalidate(); state.value = 'Previewing'
@@ -185,7 +173,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
     }, result => {
       receipt.value = result
       history.value = [{ key: result.idempotencyKey, planFingerprint: result.planFingerprint,
-        at: result.committedAt, status: 'applied', detail: '财务对账通过' }, ...history.value]
+        at: result.committedAt, status: 'applied', detail: t('ledger.import.reconciled') }, ...history.value]
       state.value = 'ApplySucceeded'
       try { clearImportRecovery(ownerId, recovery.key) }
       catch { storageBlocked.value = true }
@@ -195,7 +183,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
       if (!submitted || !(err instanceof LedgerApiError) || err.status !== 409 || err.requiresIdempotentReplay
         || err.transportOutcomeUnknown || !definiteApplyFailure.has(err.code)) {
         state.value = 'ApplyUncertain'
-        error.value = '无法确认导入结果。不要生成新请求；请使用原文件和原请求重放。'
+        error.value = t('ledger.import.uncertain')
           + (err instanceof LedgerApiError && !definiteApplyFailure.has(err.code) ? ' ' + error.value : '')
         return
       }
@@ -217,7 +205,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
       sourceLedgerId: plan.value.baseline.sourceLedgerId, baselineFingerprint: plan.value.baseline.fingerprint,
       asOf: plan.value.asOf, backup: proof.value }
     try { saveImportRecovery(ownerId, next) }
-    catch { storageBlocked.value = true; error.value = '无法保存安全恢复标识，未发送导入请求。'; return }
+    catch { storageBlocked.value = true; error.value = t('ledger.import.recovery_write_failed'); return }
     pending.value = next
     await send(next)
   }
@@ -229,6 +217,6 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
     disposed = true; request?.abort(); state.value = pending.value ? 'ApplyUncertain' : 'Empty'; invalidate(); file.value = undefined; selectedHash.value = ''; receipt.value = undefined; history.value = []
   }
   onBeforeUnmount(dispose)
-  return { state, file, snapshot, plan, proof, receipt, history, pending, storageBlocked, error, busy, canApply, canReplay,
+  return { state, file, snapshot, plan, proof, receipt, history, pending, storageBlocked, error, busy, canPreview, canApply, canReplay,
     exportExchange, selectFile, preview, clearProof, verifyBackup, confirmApply, replay, dispose }
 }

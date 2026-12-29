@@ -9,14 +9,14 @@ import { useLedgerImportWorkspace } from '../../features/ledger/importWorkspace'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../../shared/instanceMigration'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const emit = defineEmits<{ applied: []; reopen: [] }>()
 const auth = useAuth(), store = useLedgerStore()
 const ownerId = auth.user.value?.id ?? 0
 const ownerIsCurrent = () => auth.state.value === 'authenticated'
   && auth.transitionKind.value === null && auth.user.value?.id === ownerId
 const workspace = useLedgerImportWorkspace(ownerId, ownerIsCurrent)
-const { state, file, snapshot, plan, proof, receipt, history, pending, storageBlocked, busy, error, canApply, canReplay } = workspace
+const { state, file, snapshot, plan, proof, receipt, history, pending, storageBlocked, busy, error, canPreview, canApply, canReplay } = workspace
 const tab = ref<'exchange' | 'preview' | 'history'>('exchange')
 function tabControls(value: typeof tab.value) {
   return { role: 'button', tabindex: 0, 'aria-pressed': tab.value === value,
@@ -38,7 +38,8 @@ const receiptRefresh = ref('')
 const verificationAllowed = computed(() => !busy.value && !pending.value && !creatingBackup.value
   && !!plan.value?.overview.canContinue && !!backupFile.value && saved.value && !!ownerPassword.value
   && [...packagePassword.value].length >= 12 && packagePassword.value !== ownerPassword.value)
-const timeoutLabel = computed(() => proof.value ? new Date(proof.value.expiresAt).toLocaleString() : '—')
+const dateTime = (value: number | string) => new Date(value).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en')
+const timeoutLabel = computed(() => proof.value ? dateTime(proof.value.expiresAt) : '—')
 watch([plan, proof], () => { reviewed.value = false })
 watch(() => auth.transitionKind.value, transition => {
   if (transition) { sessionInterrupted.value = true; ownerPassword.value = ''; packagePassword.value = ''; backupFile.value = undefined; workspace.dispose() }
@@ -68,7 +69,7 @@ function selectBackup(event: Event) {
   input.value = ''; saved.value = false; backupError.value = ''; workspace.clearProof()
   if (!chosen) { backupFile.value = undefined; return }
   if (!chosen.name.toLowerCase().endsWith('.nuvyn') || chosen.size <= MIGRATION_ENVELOPE_BYTES || chosen.size > MIGRATION_MAX_WIRE_BYTES) {
-    backupError.value = '请选择尺寸符合要求的完整 .nuvyn 实例备份。'; backupFile.value = undefined; return
+    backupError.value = t('ledger.import.invalid_backup'); backupFile.value = undefined; return
   }
   backupFile.value = chosen
 }
@@ -84,8 +85,8 @@ async function refreshAfterReceipt() {
   try {
     store.setOwnerIdentity(auth.user.value?.username ?? null)
     await store.refreshData()
-    if (store.workspaceError.value || store.overviewError.value) receiptRefresh.value = '导入已成功，账本刷新失败，请重试读取。'
-  } catch { receiptRefresh.value = '导入已成功，账本刷新失败，请重试读取。' }
+    if (store.workspaceError.value || store.overviewError.value) receiptRefresh.value = t('ledger.import.receipt_refresh_failed')
+  } catch { receiptRefresh.value = t('ledger.import.receipt_refresh_failed') }
 }
 watch(state, value => { if (value === 'ApplyUncertain' || value === 'Applying') tab.value = 'history' })
 watch(receipt, value => {
@@ -97,110 +98,117 @@ watch(receipt, value => {
   emit('applied')
   void refreshAfterReceipt()
 })
-const stateLabels: Record<string, string> = {
-  Empty: '等待提案', ExchangeLoaded: '文件已选择', Previewing: '正在预检', PreviewReady: '预检完成',
-  PreviewExpired: '预检需要更新', BackupRequired: '等待备份验证', BackupVerifying: '正在验证备份',
-  BackupVerified: '备份已验证', Applying: '正在处理导入请求', ApplyUncertain: '结果不确定',
-  ApplySucceeded: '导入成功', ApplyFailed: '未提交修改', BaselineStale: '基线已变化',
-}
 </script>
 
 <template>
   <section class="settings-section import-page" data-testid="ledger-import-workspace">
     <header class="settings-section-header">
       <h3>{{ t('settings.ledger_exchange') }}</h3>
+      <div v-if="!sessionInterrupted" class="status-line" role="status" data-testid="ledger-import-state">{{ t(`ledger.import.state.${state}`) }}</div>
     </header>
-    <NAlert v-if="sessionInterrupted" type="warning" :show-icon="false">会话状态已变化。请重新打开导入工作区，原请求不会自动执行。<NButton size="small" :disabled="!canReopen" @click="reopenWorkspace">重新打开</NButton></NAlert>
+    <NAlert v-if="sessionInterrupted" type="warning" :show-icon="false">{{ t('ledger.import.session_changed') }}<NButton size="small" :disabled="!canReopen" @click="reopenWorkspace">{{ t('ledger.import.reopen') }}</NButton></NAlert>
     <template v-else>
-    <div class="status-line" role="status" data-testid="ledger-import-state">{{ stateLabels[state] }}</div>
     <NAlert v-if="error" :type="pending ? 'warning' : 'error'" :show-icon="false" data-testid="ledger-import-error">{{ error }}</NAlert>
-    <NAlert v-if="storageBlocked" type="warning" :show-icon="false">浏览器安全恢复记录不可用，禁止新导入。不要清空原请求标识来绕过保护。</NAlert>
+    <NAlert v-if="storageBlocked" type="warning" :show-icon="false">{{ t('ledger.import.blocked') }}</NAlert>
     <NTabs v-model:value="tab" type="line" :animated="false">
-      <NTabPane name="exchange" tab="Exchange" :tab-props="tabControls('exchange')" display-directive="show">
+      <NTabPane name="exchange" :tab="t('ledger.import.exchange')" :tab-props="tabControls('exchange')" display-directive="show">
         <div class="panel">
           <section class="exchange-section">
-            <h2>Exchange 文件</h2>
-            <p>导出账本快照，交给你选择的外部 AI 整理分类、名称、交易对象和备注。文件含财务数据，请妥善保管；它不是完整实例备份。禁止改变金额、日期、资金流向和身份。</p>
-            <NButton size="small" :loading="busy && state !== 'Applying'" :disabled="busy || !!pending || creatingBackup" data-testid="ledger-import-export" @click="workspace.exportExchange">导出 Exchange v1</NButton>
+            <h2>{{ t('ledger.import.snapshot') }}</h2>
+            <p>{{ t('ledger.import.export_help') }}</p>
+            <NButton size="small" :loading="busy && state !== 'Applying'" :disabled="busy || !!pending || creatingBackup" data-testid="ledger-import-export" @click="workspace.exportExchange">{{ t('ledger.import.export') }}</NButton>
           </section>
           <section class="exchange-section">
-            <h2>{{ pending ? '重新选择原始提案' : 'Change Set v1' }}</h2>
-            <p>{{ pending ? '恢复原请求必须使用完全相同的文件，不会自动重新执行。' : '上传 AI 生成的 Change Set（JSON，最多 2 MiB）。预检完全只读。' }}</p>
-            <label class="drop" @dragover.prevent @drop.prevent="dropProposal">
-              <span>{{ file?.name ?? '选择或拖放 Change Set 文件' }}</span>
-              <input type="file" accept=".json,application/json" aria-label="选择 Change Set" :disabled="busy || creatingBackup" data-testid="ledger-import-file" @change="selectProposal" />
+            <h2>{{ t(pending ? 'ledger.import.original_proposal' : 'ledger.import.proposal') }}</h2>
+            <p>{{ t(pending ? 'ledger.import.original_help' : 'ledger.import.proposal_help') }}</p>
+            <label class="drop file-picker" :class="{ 'is-disabled': busy || creatingBackup }" @dragover.prevent @drop.prevent="dropProposal">
+              <span>{{ t('ledger.import.drop') }}</span>
+              <small v-if="file">{{ file.name }}</small>
+              <input type="file" accept=".json,application/json" :aria-label="t('ledger.import.select_proposal')" :disabled="busy || creatingBackup" data-testid="ledger-import-file" @change="selectProposal" />
             </label>
-            <NButton v-if="!pending" type="primary" size="small" :disabled="!file || busy || storageBlocked || creatingBackup" :loading="state === 'Previewing'" data-testid="ledger-import-preview" @click="preview">预检差异</NButton>
-            <NButton v-if="file && !pending" size="small" :disabled="busy || creatingBackup" @click="workspace.selectFile(undefined)">清空提案</NButton>
+            <div class="import-actions">
+              <NButton v-if="!pending" type="primary" size="small" :disabled="!canPreview || creatingBackup" :loading="state === 'Previewing'" data-testid="ledger-import-preview" @click="preview">{{ t('ledger.import.check') }}</NButton>
+              <NButton v-if="file && !pending" size="small" :disabled="busy || creatingBackup" @click="workspace.selectFile(undefined)">{{ t('ledger.import.clear') }}</NButton>
+            </div>
           </section>
         </div>
       </NTabPane>
-      <NTabPane name="preview" tab="Preview" :tab-props="tabControls('preview')" display-directive="show">
+      <NTabPane name="preview" :tab="t('ledger.import.preview')" :tab-props="tabControls('preview')" display-directive="show">
         <div v-if="plan && snapshot && !pending" class="panel">
-          <div class="section-heading"><h2>完整预检结果</h2><NButton size="small" :disabled="busy || creatingBackup" @click="preview">重新预检</NButton></div>
+          <div class="section-heading"><h2>{{ t('ledger.import.preview_result') }}</h2><NButton size="small" :disabled="!canPreview || creatingBackup" @click="preview">{{ t('ledger.import.recheck') }}</NButton></div>
           <LedgerImportPlanDetails :plan="plan" :snapshot="snapshot" />
           <section v-if="plan.overview.canContinue && state !== 'BaselineStale' && state !== 'ApplySucceeded'" class="exchange-section">
-            <h2>完整实例备份</h2>
-            <p>导入前需要验证已独立保存的完整加密 .nuvyn 备份。恢复该备份会恢复整个 Nuvyn 实例，可能覆盖之后其他模块的更新，不是 Ledger 单独撤销。</p>
-            <details><summary>尚无备份？Create Backup</summary>
+            <h2>{{ t('ledger.import.backup') }}</h2>
+            <p>{{ t('ledger.import.backup_help') }}</p>
+            <details><summary>{{ t('ledger.import.create_backup_prompt') }}</summary>
               <LedgerImportBackupCreate v-if="!pending" :disabled="busy" @busy="creatingBackup = $event" />
             </details>
             <div class="form-grid">
-              <label class="file-label">备份文件
-                <input type="file" accept=".nuvyn" aria-label="选择完整实例备份" data-testid="ledger-import-backup-file" :disabled="busy || creatingBackup" @change="selectBackup" />
-                <small>{{ backupFile?.name ?? '未选择文件' }}</small>
+              <label class="file-label">{{ t('ledger.import.backup_file') }}
+                <span class="file-picker backup-picker" :class="{ 'is-disabled': busy || creatingBackup }">
+                  <span>{{ backupFile?.name ?? t('ledger.import.choose_backup') }}</span>
+                  <input type="file" accept=".nuvyn" :aria-label="t('ledger.import.choose_backup')" data-testid="ledger-import-backup-file" :disabled="busy || creatingBackup" @change="selectBackup" />
+                </span>
               </label>
-              <label>账户密码<NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password', 'aria-label': '备份验证账户密码' }" /></label>
-              <label>备份密码<NInput v-model:value="packagePassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'off', 'aria-label': '备份验证包密码' }" /></label>
+              <label>{{ t('ledger.import.owner_password') }}<NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password', 'aria-label': t('ledger.import.verify_owner_aria') }" /></label>
+              <label>{{ t('ledger.import.backup_password') }}<NInput v-model:value="packagePassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'off', 'aria-label': t('ledger.import.verify_package_aria') }" /></label>
             </div>
             <NAlert v-if="backupError" type="error" :show-icon="false">{{ backupError }}</NAlert>
-            <NCheckbox v-model:checked="saved" :disabled="busy">我已安全保存这份完整实例备份</NCheckbox>
-            <NButton size="small" :disabled="!verificationAllowed" :loading="state === 'BackupVerifying'" data-testid="ledger-import-verify-backup" @click="verify">验证备份</NButton>
+            <NCheckbox v-model:checked="saved" :disabled="busy">{{ t('ledger.import.backed_up') }}</NCheckbox>
+            <NButton size="small" :disabled="!verificationAllowed" :loading="state === 'BackupVerifying'" data-testid="ledger-import-verify-backup" @click="verify">{{ t('ledger.import.verify') }}</NButton>
             <div v-if="proof" class="proof-result" data-testid="ledger-import-proof">
-              <strong>服务端验证通过</strong>
-              <span>完整格式 · 加密完整性 · 实例身份及账本基线匹配 · 已签发证明</span>
-              <span>备份 ID：{{ proof.backupId }}</span><span>证明期限：{{ timeoutLabel }}（实际有效性由服务端判断）</span>
+              <strong>{{ t('ledger.import.proof_ok') }}</strong>
+              <span>{{ t('ledger.import.proof_scope') }}</span>
+              <span>{{ t('ledger.import.proof_deadline', { time: timeoutLabel }) }}</span>
+              <details><summary>{{ t('ledger.import.diagnostics') }}</summary>{{ t('ledger.import.backup_id') }}：{{ proof.backupId }}</details>
             </div>
           </section>
           <section v-if="plan.overview.canContinue && !pending && state !== 'BaselineStale' && state !== 'ApplySucceeded'" class="exchange-section">
-            <h2>最终确认</h2>
+            <h2>{{ t('ledger.import.final_confirmation') }}</h2>
             <dl class="fingerprints">
-              <dt>Change Set</dt><dd>{{ plan.changeSetFingerprint }}</dd>
-              <dt>Plan Fingerprint</dt><dd>{{ plan.planFingerprint }}</dd>
-              <dt>账本基线</dt><dd>{{ plan.baseline.fingerprint }}</dd>
-              <dt>预计变更</dt><dd>{{ plan.overview.accounts }} 账户 · {{ plan.overview.categories }} 分类 · {{ plan.overview.logicalTransactions }} 逻辑交易</dd>
-              <dt>预检时间</dt><dd>{{ new Date(plan.asOf).toLocaleString() }}（最长 15 分钟、同一 Ledger 业务日）</dd>
-              <dt>财务对账</dt><dd>{{ plan.reconciliation.equal ? '一致' : '未通过' }}</dd>
-              <dt>备份验证</dt><dd>{{ proof ? '已验证' : '未验证' }}</dd>
+              <dt>{{ t('ledger.import.changes') }}</dt><dd>{{ t('ledger.import.changes_summary', { accounts: plan.overview.accounts, categories: plan.overview.categories, transactions: plan.overview.logicalTransactions }) }}</dd>
+              <dt>{{ t('ledger.import.reconciliation') }}</dt><dd>{{ t(plan.reconciliation.equal ? 'ledger.import.result_equal' : 'ledger.import.result_failed') }}</dd>
+              <dt>{{ t('ledger.import.backup_verify') }}</dt><dd>{{ t(proof ? 'ledger.import.verified' : 'ledger.import.unverified') }}</dd>
+              <dt>{{ t('ledger.import.preview_time') }}</dt><dd>{{ t('ledger.import.preview_validity', { time: dateTime(plan.asOf) }) }}</dd>
             </dl>
-            <NCheckbox v-model:checked="reviewed" :disabled="!canApply">我已核对全部差异及财务对账，同意仅修改已确认的组织性字段。</NCheckbox>
-            <NButton type="primary" :disabled="!canApply || !reviewed || creatingBackup" :loading="state === 'Applying'" data-testid="ledger-import-apply" @click="workspace.confirmApply">Apply Import</NButton>
+            <details><summary>{{ t('ledger.import.diagnostics') }}</summary>
+              <dl class="fingerprints">
+                <dt>{{ t('ledger.import.change_set') }}</dt><dd>{{ plan.changeSetFingerprint }}</dd>
+                <dt>{{ t('ledger.import.plan_fingerprint') }}</dt><dd>{{ plan.planFingerprint }}</dd>
+                <dt>{{ t('ledger.import.baseline') }}</dt><dd>{{ plan.baseline.fingerprint }}</dd>
+              </dl>
+            </details>
+            <NCheckbox v-model:checked="reviewed" :disabled="!canApply">{{ t('ledger.import.approve') }}</NCheckbox>
+            <NButton type="primary" :disabled="!canApply || !reviewed || creatingBackup" :loading="state === 'Applying'" data-testid="ledger-import-apply" @click="workspace.confirmApply">{{ t('ledger.import.apply') }}</NButton>
           </section>
         </div>
-        <div v-else class="panel"><p>{{ pending ? '原请求正在处理或结果不确定，请前往 History 查看。' : '请先在 Exchange 中上传并完成只读预检。' }}</p></div>
+        <div v-else class="panel"><p>{{ t(pending ? 'ledger.import.preview_pending' : 'ledger.import.preview_empty') }}</p></div>
       </NTabPane>
-      <NTabPane name="history" tab="History" :tab-props="tabControls('history')" display-directive="show">
+      <NTabPane name="history" :tab="t('ledger.import.history')" :tab-props="tabControls('history')" display-directive="show">
         <div class="panel">
           <section v-if="pending" class="exchange-section">
-            <h2>{{ state === 'Applying' ? '正在处理请求' : '结果不确定' }}</h2>
-            <p>不要创建新请求、换证明或重新确认。网络恢复后选择原始提案，使用原请求标识重放；服务端以原子回执确认结果。</p>
-            <dl class="fingerprints"><dt>原请求 ID</dt><dd>{{ pending.key }}</dd><dt>计划指纹</dt><dd>{{ pending.confirmedPlanFingerprint }}</dd><dt>账本基线</dt><dd>{{ pending.baselineFingerprint }}</dd></dl>
-            <NButton size="small" :disabled="!canReplay" data-testid="ledger-import-replay" @click="workspace.replay">重放原请求</NButton>
-            <NButton text size="small" :disabled="busy" @click="tab = 'exchange'">选择原始文件</NButton>
+            <h2>{{ t(state === 'Applying' ? 'ledger.import.pending_request' : 'ledger.import.pending_unknown') }}</h2>
+            <p>{{ t('ledger.import.replay_help') }}</p>
+            <div class="import-actions">
+              <NButton size="small" :disabled="!canReplay" data-testid="ledger-import-replay" @click="workspace.replay">{{ t('ledger.import.replay') }}</NButton>
+              <NButton text size="small" :disabled="busy" @click="tab = 'exchange'">{{ t('ledger.import.select_original') }}</NButton>
+            </div>
+            <details><summary>{{ t('ledger.import.diagnostics') }}</summary><dl class="fingerprints"><dt>{{ t('ledger.import.request_id') }}</dt><dd>{{ pending.key }}</dd><dt>{{ t('ledger.import.plan_fingerprint') }}</dt><dd>{{ pending.confirmedPlanFingerprint }}</dd><dt>{{ t('ledger.import.baseline') }}</dt><dd>{{ pending.baselineFingerprint }}</dd></dl></details>
           </section>
           <section v-if="receipt" class="exchange-section" data-testid="ledger-import-receipt">
-            <NAlert type="success" :show-icon="false">导入已成功提交，服务端财务对账通过。</NAlert>
-            <dl class="fingerprints"><dt>提交时间</dt><dd>{{ new Date(receipt.committedAt).toLocaleString() }}</dd><dt>请求 ID</dt><dd>{{ receipt.idempotencyKey }}</dd><dt>计划指纹</dt><dd>{{ receipt.planFingerprint }}</dd><dt>结果指纹</dt><dd>{{ receipt.resultFingerprint }}</dd><dt>备份 ID</dt><dd>{{ receipt.backupId }}</dd><dt>变化</dt><dd>{{ receipt.changed.accounts }} 账户 · {{ receipt.changed.categories }} 分类 · {{ receipt.changed.logicalTransactions }} 交易</dd></dl>
-            <div v-if="receiptRefresh"><p>{{ receiptRefresh }}</p><NButton size="small" @click="refreshAfterReceipt">重试刷新</NButton></div>
+            <NAlert type="success" :show-icon="false">{{ t('ledger.import.receipt_ok') }}</NAlert>
+            <dl class="fingerprints"><dt>{{ t('ledger.import.committed_at') }}</dt><dd>{{ dateTime(receipt.committedAt) }}</dd><dt>{{ t('ledger.import.changes') }}</dt><dd>{{ t('ledger.import.changes_summary', { accounts: receipt.changed.accounts, categories: receipt.changed.categories, transactions: receipt.changed.logicalTransactions }) }}</dd></dl>
+            <details><summary>{{ t('ledger.import.diagnostics') }}</summary><dl class="fingerprints"><dt>{{ t('ledger.import.request_id') }}</dt><dd>{{ receipt.idempotencyKey }}</dd><dt>{{ t('ledger.import.plan_fingerprint') }}</dt><dd>{{ receipt.planFingerprint }}</dd><dt>{{ t('ledger.import.result_fingerprint') }}</dt><dd>{{ receipt.resultFingerprint }}</dd><dt>{{ t('ledger.import.backup_id') }}</dt><dd>{{ receipt.backupId }}</dd></dl></details>
+            <div v-if="receiptRefresh"><p>{{ receiptRefresh }}</p><NButton size="small" @click="refreshAfterReceipt">{{ t('ledger.import.retry_refresh') }}</NButton></div>
           </section>
-          <section v-if="!receipt && !pending" class="exchange-section"><p>{{ state === 'ApplyFailed' ? '本次导入未提交修改，查看错误提示后重试。' : '本会话暂无已确认的导入结果。' }}</p></section>
-          <details v-if="history.length"><summary>本会话记录 · {{ history.length }}</summary>
+          <section v-if="!receipt && !pending" class="exchange-section"><p>{{ t(state === 'ApplyFailed' ? 'ledger.import.failed_empty' : 'ledger.import.history_empty') }}</p></section>
+          <details v-if="history.length"><summary>{{ t('ledger.import.history_count', { count: history.length }) }}</summary>
             <div v-for="entry in history" :key="entry.key" class="history-row">
-              <strong>{{ entry.status === 'applied' ? '成功' : '未提交' }} · {{ new Date(entry.at).toLocaleString() }}</strong>
-              <span>{{ entry.detail }}</span><small>请求 {{ entry.key }}</small><small>计划 {{ entry.planFingerprint }}</small>
+              <strong>{{ t(entry.status === 'applied' ? 'ledger.import.status_applied' : 'ledger.import.status_failed') }} · {{ dateTime(entry.at) }}</strong>
+              <span>{{ entry.detail }}</span><small>{{ t('ledger.import.request_id') }} {{ entry.key }}</small><small>{{ t('ledger.import.plan_fingerprint') }} {{ entry.planFingerprint }}</small>
             </div>
           </details>
-          <p>History 仅保留当前会话的结果及尚未解决的原请求标识，不建立第二套历史数据库。</p>
+          <p>{{ t('ledger.import.history_scope') }}</p>
         </div>
       </NTabPane>
     </NTabs>
@@ -208,21 +216,27 @@ const stateLabels: Record<string, string> = {
   </section>
 </template>
 <style scoped>
-.import-page { width: 100%; min-width: 0; color: var(--text); }
+.import-page { width: 100%; min-width: 0; color: var(--text); gap: 10px; }
+.import-page .settings-section-header { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.status-line { color: var(--text-muted); font-size: .85rem; padding: 8px 0; }
-.panel { display: grid; gap: 16px; min-width: 0; padding: 6px 0; }
-.exchange-section { display: grid; gap: 10px; justify-items: start; width: 100%; min-width: 0; border-bottom: 1px solid var(--border); padding: 10px 0 18px; }
+.status-line { color: var(--text-muted); font-size: .85rem; }
+.import-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.panel { display: grid; gap: 12px; min-width: 0; padding: 6px 0; }
+.exchange-section { display: grid; gap: 8px; justify-items: start; width: 100%; min-width: 0; border-bottom: 1px solid var(--border); padding: 8px 0 14px; }
 h2 { font-size: 1rem; font-weight: 650; color: var(--text-h); margin: 0; }
 p, small { color: var(--text-muted); font-size: .84rem; line-height: 1.6; margin: 0; }
 .drop { border: 1px dashed var(--border); border-radius: 8px; padding: 14px; width: 100%; min-width: 0; box-sizing: border-box; display: grid; gap: 8px; overflow-wrap: anywhere; color: var(--text-h); }
-input[type=file]::file-selector-button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 10px; cursor: pointer; margin-right: 8px; }
-input[type=file] { width: 100%; max-width: 100%; min-width: 0; color: var(--text-muted); font-size: .82rem; }
+/* Keep the real keyboard-accessible file input; hide only its browser-owned labels. */
+.file-picker { position: relative; cursor: pointer; min-width: 0; }
+.file-picker > input[type=file] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.file-picker:focus-within { outline: 2px solid var(--text-muted); outline-offset: 2px; }
+.file-picker.is-disabled, .file-picker.is-disabled > input { cursor: not-allowed; }
+.backup-picker { display: grid; align-items: center; min-height: 32px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-h); overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 12px; width: 100%; }
 .form-grid label { display: grid; gap: 6px; min-width: 0; font-size: .84rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .proof-result { display: grid; gap: 5px; min-width: 0; color: var(--text-muted); font-size: .84rem; overflow-wrap: anywhere; }
 .proof-result strong { color: var(--text-h); }
-.fingerprints { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0,1fr); gap: 8px 16px; width: 100%; min-width: 0; font-size: .82rem; }
+.fingerprints { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0,1fr); gap: 8px 16px; width: 100%; min-width: 0; font-size: .82rem; margin: 0; }
 .fingerprints dt { color: var(--text-muted); }
 .fingerprints dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; color: var(--text-h); }
 details { width: 100%; }

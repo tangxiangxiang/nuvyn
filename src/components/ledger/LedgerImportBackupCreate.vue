@@ -21,11 +21,11 @@ async function preflight() {
   if (busy.value || props.disabled) return
   const controller = new AbortController(); active = controller; busy.value = true; notice.value = ''
   try {
-    if (!await getMigrationExportEnabled(controller.signal)) { notice.value = '完整实例导出未启用。'; return }
+    if (!await getMigrationExportEnabled(controller.signal)) { notice.value = t('ledger.import.export_disabled'); return }
     const result = await preflightMigrationExport(controller.signal)
     if (controller.signal.aborted) return
     ready.value = result.completeExportAvailable
-    if (!ready.value) notice.value = '完整备份暂不可用，请在设置 → 实例迁移检查完整性及部署配置。不能使用部分导出。'
+    if (!ready.value) notice.value = t('ledger.import.backup_unavailable')
   } catch (err) { if (!controller.signal.aborted) notice.value = t(migrationExportErrorKey(err)) }
   finally { if (active === controller) { active = undefined; busy.value = false } }
 }
@@ -37,7 +37,7 @@ async function createBackup() {
   try {
     const job = await prepareMigrationExport(credentials, controller.signal)
     if (controller.signal.aborted) void cancelPreparedMigrationExport(job).catch(() => {})
-    else { prepared.value = job; notice.value = '完整备份已生成，请下载保存。' }
+    else { prepared.value = job; notice.value = t('ledger.import.backup_ready') }
   } catch (err) { if (!controller.signal.aborted) { notice.value = t(migrationExportErrorKey(err)); ready.value = false } }
   finally { credentials.ownerPassword = ''; credentials.packagePassword = ''; if (active === controller) { active = undefined; busy.value = false } }
 }
@@ -49,27 +49,27 @@ async function save() {
     const target = await chooseMigrationDestination(job.filename)
     controller.signal.throwIfAborted()
     await downloadPreparedMigrationExport(job, target, controller.signal)
-    if (!controller.signal.aborted) { notice.value = '下载完成。请确认文件已独立保存，然后在下方重新选择该文件验证。'; ready.value = false; discard() }
+    if (!controller.signal.aborted) { notice.value = t('ledger.import.backup_downloaded'); ready.value = false; discard() }
   } catch (err) { if (!controller.signal.aborted) notice.value = t(migrationExportErrorKey(err)) }
   finally { if (active === controller) { active = undefined; busy.value = false } }
 }
 function cancel() {
   active?.abort(); discard(); ready.value = false
-  owner.value = ''; password.value = ''; paused.value = false; notice.value = '已取消备份生成或下载。'
+  owner.value = ''; password.value = ''; paused.value = false; notice.value = t('ledger.import.backup_cancelled')
 }
 onBeforeUnmount(() => { emit('busy', false); active?.abort(); owner.value = ''; password.value = ''; discard() })
 </script>
 <template>
   <div class="backup-create">
-    <NButton v-if="!ready && !prepared" size="small" :loading="busy" :disabled="props.disabled" data-testid="ledger-import-backup-create" @click="preflight">Create Backup</NButton>
+    <NButton v-if="!ready && !prepared" size="small" :loading="busy" :disabled="props.disabled" data-testid="ledger-import-backup-create" @click="preflight">{{ t('ledger.import.create_backup') }}</NButton>
     <template v-if="ready && !prepared">
-      <label>账户密码<NInput v-model:value="owner" type="password" :disabled="busy || props.disabled" :input-props="{ autocomplete: 'current-password', 'aria-label': '备份创建账户密码' }" /></label>
-      <label>独立备份密码（至少 12 字符）<NInput v-model:value="password" type="password" :disabled="busy || props.disabled" :input-props="{ autocomplete: 'new-password', 'aria-label': '备份创建包密码' }" /></label>
-      <NCheckbox v-model:checked="paused" :disabled="busy || props.disabled">已暂停其他外部写入程序</NCheckbox>
-      <NButton size="small" :loading="busy" :disabled="props.disabled || !owner || [...password].length < 12 || owner === password || !paused" @click="createBackup">生成完整加密备份</NButton>
+      <label>{{ t('ledger.import.owner_password') }}<NInput v-model:value="owner" type="password" :disabled="busy || props.disabled" :input-props="{ autocomplete: 'current-password', 'aria-label': t('ledger.import.create_owner_aria') }" /></label>
+      <label>{{ t('ledger.import.new_backup_password') }}<NInput v-model:value="password" type="password" :disabled="busy || props.disabled" :input-props="{ autocomplete: 'new-password', 'aria-label': t('ledger.import.create_package_aria') }" /></label>
+      <NCheckbox v-model:checked="paused" :disabled="busy || props.disabled">{{ t('ledger.import.pause_writers') }}</NCheckbox>
+      <NButton size="small" :loading="busy" :disabled="props.disabled || !owner || [...password].length < 12 || owner === password || !paused" @click="createBackup">{{ t('ledger.import.generate_backup') }}</NButton>
     </template>
-    <NButton v-if="prepared" size="small" :loading="busy" :disabled="props.disabled" data-testid="ledger-import-backup-download" @click="save">下载 {{ prepared.filename }}</NButton>
-    <NButton v-if="busy || ready || prepared" size="small" @click="cancel">取消备份操作</NButton>
+    <NButton v-if="prepared" size="small" :loading="busy" :disabled="props.disabled" data-testid="ledger-import-backup-download" @click="save">{{ t('ledger.import.download', { name: prepared.filename }) }}</NButton>
+    <NButton v-if="busy || ready || prepared" size="small" @click="cancel">{{ t('ledger.import.cancel_backup') }}</NButton>
     <NAlert v-if="notice" :show-icon="false" type="info">{{ notice }}</NAlert>
   </div>
 </template>

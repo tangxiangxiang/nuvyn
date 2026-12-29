@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { NButton, NInput, NSelect } from 'naive-ui'
-import { Temporal } from '@js-temporal/polyfill'
+import { formatLedgerBudgetCycle as range } from '../../features/ledger/time'
 import { useConfirm, type CancellableConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../composables/useI18n'
 import { getLedgerBudget, previewLedgerBudgetStartDay, saveLedgerBudget } from '../../features/ledger/api'
 import { LedgerApiError } from '../../features/ledger/ledgerErrors'
 import { ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/money'
-import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
+import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
 import LedgerBudgetSummary from './LedgerBudgetSummary.vue'
 
 defineProps<{ settingsHosted?: boolean }>()
@@ -39,16 +39,6 @@ const dayOptions = computed(() => Array.from({ length: 31 }, (_, i) => ({
 })))
 const dayDirty = computed(() => result.value != null && startDay.value !== result.value.startDay)
 const busy = computed(() => loading.value || saving.value)
-// Display cycle intervals as [start, next start), while retaining the
-// API's inclusive end date for saves, conflict tokens and transaction filters.
-function range({ start, end }: LedgerBudgetCycle, nextStart?: string | null) {
-  if (nextStart === undefined) {
-    const following = Temporal.PlainDate.from(end).add({ days: 1 })
-    nextStart = following.year <= 9999 ? following.toString() : null
-  }
-  return `${start.replaceAll('-', '.')} — ${(nextStart ?? end).replaceAll('-', '.')}`
-}
-
 function apply(value: LedgerBudget | null, preserveDay: boolean) {
   result.value = value
   if (!value) return
@@ -168,7 +158,7 @@ onBeforeUnmount(() => { disposed = true; active?.abort(); previewRequest?.abort(
       <nav v-if="result" class="cycle-nav" :aria-label="t('ledger.budget.period')">
         <NButton size="small" quaternary :aria-label="t('ledger.budget.prev')" :disabled="saving || !result.previousStart"
           @click="load(result.previousStart ?? undefined)">‹</NButton>
-        <span aria-live="polite" :title="result.nextStart ? t('ledger.budget.range_end_exclusive') : undefined">{{ range(result.cycle, result.nextStart) }}</span>
+        <span aria-live="polite" :title="result.nextStart ? t('ledger.budget.range_end_exclusive') : undefined">{{ range(result.cycle) }}</span>
         <NButton size="small" quaternary :aria-label="t('ledger.budget.next')" :disabled="saving || !result.nextStart"
           @click="load(result.nextStart ?? undefined)">›</NButton>
       </nav>

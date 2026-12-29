@@ -1,12 +1,7 @@
 import { hashDraftBaseline } from './draftHash'
 import type { UnsavedDraft } from './draftTypes'
-
-export type DraftRecoveryDecisionKind =
-  | 'baseline-match'
-  | 'divergent'
-  | 'unknown'
-  | 'missing-source'
-  | 'identity-mismatch'
+import type { DraftRecoveryDecisionKind } from '../../../../shared/noteEditorState'
+export type { DraftRecoveryDecisionKind } from '../../../../shared/noteEditorState'
 
 export type RecoveryDiskSnapshot =
   | {

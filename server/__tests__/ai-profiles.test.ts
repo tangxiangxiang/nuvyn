@@ -8,6 +8,7 @@ import { KdfGuard } from '../auth/kdfGuard'
 import { DiaryAccessService } from '../diaryAccess/service'
 import { encryptApiKey, decryptApiKey } from '../ai/keyEncryption'
 import { getAiRuntimeConfig, getAiSettingsView, saveAiSettings, getAiCredentialStatus } from '../ai/settings'
+import { readStoredAiSettingsReadOnly } from '../ai/settingsStorage'
 import { activateAiProfile, createAiProfile, deleteAiProfile, initializeAiProfiles, legacyProfileId, listAiProfiles, profileProbeConfig, profileRuntime, updateAiProfile } from '../ai/profiles'
 
 const KEY = '44'.repeat(32)
@@ -121,6 +122,21 @@ it('upgrades v59 Profile metadata in place and saves or clears overrides without
 })
 
 describe('AI Profile import', () => {
+  it('reads legacy slots independently without initializing Profiles or creating a master key', () => {
+    delete process.env.NUVYN_MASTER_KEY
+    kv('ai.anthropic.apiKey', 'sk-read-only-legacy')
+    kv('ai.anthropic.model', 'legacy-model')
+    const before = originals()
+    expect(readStoredAiSettingsReadOnly(db).anthropic).toMatchObject({ apiKey: 'sk-read-only-legacy', model: 'legacy-model' })
+    expect(db.prepare('SELECT * FROM ai_profiles').all()).toEqual([])
+    expect(db.prepare("SELECT value FROM settings WHERE key='ai.profiles.imported.v1'").get()).toBeUndefined()
+    expect(originals()).toEqual(before)
+    expect(existsSync(path.join(root, 'data', '.nuvyn-master-key'))).toBe(false)
+    initializeAiProfiles(db)
+    expect(profileRuntime(db, 'legacy-anthropic').apiKey).toBe('sk-read-only-legacy')
+    expect(originals()).toEqual(before)
+  })
+
   it.each([[], ['anthropic'], ['openai'], ['anthropic', 'openai']] as const)('preserves configured slots %j with idempotent restart import', (...args) => {
     const providers = args as unknown as string[]
     // it.each expands array cases into positional arguments.
