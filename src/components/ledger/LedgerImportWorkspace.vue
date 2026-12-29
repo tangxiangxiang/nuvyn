@@ -10,10 +10,12 @@ import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../../shared/instanceMigration'
 
 const { t } = useI18n()
+const emit = defineEmits<{ applied: []; reopen: [] }>()
 const auth = useAuth(), store = useLedgerStore()
 const ownerId = auth.user.value?.id ?? 0
-const workspace = useLedgerImportWorkspace(ownerId, () => auth.state.value === 'authenticated'
-  && auth.transitionKind.value === null && auth.user.value?.id === ownerId)
+const ownerIsCurrent = () => auth.state.value === 'authenticated'
+  && auth.transitionKind.value === null && auth.user.value?.id === ownerId
+const workspace = useLedgerImportWorkspace(ownerId, ownerIsCurrent)
 const { state, file, snapshot, plan, proof, receipt, history, pending, storageBlocked, busy, error, canApply, canReplay } = workspace
 const tab = ref<'exchange' | 'preview' | 'history'>('exchange')
 function tabControls(value: typeof tab.value) {
@@ -28,7 +30,10 @@ const ownerPassword = ref(''), packagePassword = ref(''), saved = ref(false), re
 const backupError = ref('')
 const creatingBackup = ref(false)
 const sessionInterrupted = ref(false)
-function reloadWorkspace() { window.location.reload() }
+const canReopen = computed(ownerIsCurrent)
+function reopenWorkspace() {
+  if (sessionInterrupted.value && canReopen.value) emit('reopen')
+}
 const receiptRefresh = ref('')
 const verificationAllowed = computed(() => !busy.value && !pending.value && !creatingBackup.value
   && !!plan.value?.overview.canContinue && !!backupFile.value && saved.value && !!ownerPassword.value
@@ -74,6 +79,7 @@ async function verify() {
   await workspace.verifyBackup(backupFile.value, owner, password)
 }
 async function refreshAfterReceipt() {
+  if (!ownerIsCurrent() || sessionInterrupted.value || !receipt.value) return
   receiptRefresh.value = ''
   try {
     store.setOwnerIdentity(auth.user.value?.username ?? null)
@@ -83,9 +89,12 @@ async function refreshAfterReceipt() {
 }
 watch(state, value => { if (value === 'ApplyUncertain' || value === 'Applying') tab.value = 'history' })
 watch(receipt, value => {
-  if (!value) return
+  if (!value || !ownerIsCurrent() || sessionInterrupted.value) return
   backupFile.value = undefined; saved.value = false; reviewed.value = false
   ownerPassword.value = ''; packagePassword.value = ''; tab.value = 'history'
+  // The server-confirmed result invalidates the independent Home budget
+  // snapshot immediately, even if the Ledger store refresh fails.
+  emit('applied')
   void refreshAfterReceipt()
 })
 const stateLabels: Record<string, string> = {
@@ -101,7 +110,7 @@ const stateLabels: Record<string, string> = {
     <header class="settings-section-header">
       <h3>{{ t('settings.ledger_exchange') }}</h3>
     </header>
-    <NAlert v-if="sessionInterrupted" type="warning" :show-icon="false">会话状态已变化。请重新打开导入工作区，原请求不会自动执行。<NButton size="small" @click="reloadWorkspace">重新打开</NButton></NAlert>
+    <NAlert v-if="sessionInterrupted" type="warning" :show-icon="false">会话状态已变化。请重新打开导入工作区，原请求不会自动执行。<NButton size="small" :disabled="!canReopen" @click="reopenWorkspace">重新打开</NButton></NAlert>
     <template v-else>
     <div class="status-line" role="status" data-testid="ledger-import-state">{{ stateLabels[state] }}</div>
     <NAlert v-if="error" :type="pending ? 'warning' : 'error'" :show-icon="false" data-testid="ledger-import-error">{{ error }}</NAlert>

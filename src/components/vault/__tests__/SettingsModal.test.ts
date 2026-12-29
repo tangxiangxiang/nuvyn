@@ -205,9 +205,13 @@ function mountSettings(options: {
           },
         }),
         LedgerImportWorkspace: defineComponent({
-          setup(_, { expose }) {
+          emits: ['applied', 'reopen'],
+          setup(_, { expose, emit }) {
             expose({ canLeave: options.canLeaveExchange ?? (() => true) })
-            return () => h('section', { 'data-testid': 'ledger-import-workspace' })
+            return () => h('section', { 'data-testid': 'ledger-import-workspace' }, [
+              h('button', { onClick: () => emit('applied') }, '导入提交测试'),
+              h('button', { onClick: () => emit('reopen') }, '重新打开测试'),
+            ])
           },
         }),
       },
@@ -553,6 +557,37 @@ describe('SettingsModal', () => {
     findButton('导入导出').click()
     await flushPromises()
     expect(document.body.querySelector('[data-testid="ledger-import-workspace"]')).not.toBeNull()
+  })
+
+  it('invalidates Home budget data on confirmed import, and remounts just the import section on reopen', async () => {
+    const budgetSaved = vi.fn()
+    let canLeave = true
+    const wrapper = mountSettings({ startOnGeneral: true, budgetSaved, canLeaveExchange: () => canLeave })
+    await flushPromises()
+    findButton('账本').click()
+    await flushPromises()
+    findButton('导入导出').click()
+    await flushPromises()
+    const modal = document.body.querySelector('.settings-modal')
+    const initial = document.body.querySelector('[data-testid="ledger-import-workspace"]')
+    expect(initial).not.toBeNull()
+    expect(budgetSaved).not.toHaveBeenCalled()
+    findButton('导入提交测试').click()
+    expect(budgetSaved).toHaveBeenCalledOnce()
+    canLeave = false
+    findButton('重新打开测试').click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="ledger-import-workspace"]')).toBe(initial)
+    canLeave = true
+    findButton('重新打开测试').click()
+    await flushPromises()
+    const reopened = document.body.querySelector('[data-testid="ledger-import-workspace"]')
+    expect(reopened).not.toBe(initial)
+    expect(reopened).not.toBeNull()
+    expect(document.body.querySelector('.settings-modal')).toBe(modal)
+    expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('导入导出')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(budgetSaved).toHaveBeenCalledOnce()
   })
 
   it('keeps the import workspace embedded and guards leaving during an operation', async () => {

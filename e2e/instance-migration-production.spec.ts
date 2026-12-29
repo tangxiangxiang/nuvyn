@@ -407,6 +407,15 @@ for (const width of [1440, 430]) {
     for (let i = 0; i < (width === 1440 ? 26 : 1); i++) rows.push(await mutation('/api/ledger/transactions', {
       type: 'expense', amountMinor: 100 + i, accountId: account.id, categoryId: categories[0].id, occurredAt: Date.now() - 1000, payee: 'Before ' + i, note: '', location: '',
     }))
+    // Mobile exercises import without leaving Home, including refresh of
+    // the already-mounted budget snapshot after a confirmed category mapping.
+    const workspacePath = width === 430 ? '/' : '/ledger'
+    if (width === 430) {
+      const budget = await api.put(target.origin + '/api/ledger/budgets', {
+        data: { kind: 'default', amountMinor: 300000 }, headers: { Origin: target.origin },
+      })
+      expect(budget.ok(), await budget.text()).toBe(true)
+    }
     const openExchange = async () => {
       await page.getByTestId('account-button').filter({ visible: true }).first().click()
       await expect(page.getByTestId('account-ledger-exchange')).toHaveCount(0)
@@ -417,9 +426,10 @@ for (const width of [1440, 430]) {
       else await settings.getByRole('button', { name: '账本', exact: true }).click()
       await settings.getByRole('button', { name: /导入导出|Import \/ Export/ }).click()
       await expect(settings).toBeVisible()
-      await expect(page).toHaveURL(target.origin + '/ledger')
+      await expect(page).toHaveURL(target.origin + workspacePath)
     }
-    await page.goto(target.origin + '/ledger')
+    await page.goto(target.origin + workspacePath)
+    if (width === 430) await expect(page.locator('.expenses-panel [data-category-id="' + categories[0].id + '"]')).toBeVisible()
     await openExchange()
     const workspace = page.getByTestId('ledger-import-workspace')
     await expect(workspace).toBeVisible()
@@ -554,6 +564,13 @@ for (const width of [1440, 430]) {
     // Neither original files, financial values nor passwords are persisted.
     expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('nuvyn.ledger.import-pending')))).toBe(false)
     if (width === 430) {
+      await page.locator('.settings-modal .settings-header .settings-icon-btn').click()
+      await expect(page.locator('.settings-modal')).toHaveCount(0)
+      await expect(page).toHaveURL(target.origin + '/')
+      const expenseCategory = page.locator('.expenses-panel [data-category-id="' + destination.id + '"]')
+      await expect(expenseCategory).toContainText('Final category', { timeout: 5000 })
+      await expect(page.locator('.expenses-panel [data-category-id="' + categories[0].id + '"]')).toHaveCount(0)
+      await openExchange()
       const nextProposal = { ...proposal, categoryMappings: [], baseline: { fingerprint: latest.fingerprint, sourceLedgerId: latest.state.sourceLedgerId },
         changes: [{ kind: 'transaction', id: rows[0].id, expectedVersion: rows[0].version + 1, fields: { payee: 'Never write' } }] }
       const nextFile = { ...proposalFile, buffer: Buffer.from(JSON.stringify(nextProposal)) }

@@ -119,6 +119,7 @@ async function locateIntegrityReference(source: IntegrityIssue['source']): Promi
 const aiSection = ref<{ canLeave: () => Promise<boolean>; editorOpen?: boolean } | null>(null)
 const ledgerBudgetSection = ref<InstanceType<typeof LedgerBudgetManagement> | null>(null)
 const ledgerImportSection = ref<InstanceType<typeof LedgerImportWorkspace> | null>(null)
+const ledgerImportInstance = ref(0)
 
 function canLeaveLedgerSection(): boolean {
   return !ledgerBudgetSection.value?.saving && (ledgerImportSection.value?.canLeave() ?? true)
@@ -354,6 +355,19 @@ function closeSettings() {
   return leaveSection(() => emit('close'))
 }
 
+function reopenLedgerImport() {
+  if (!props.open || active.value !== 'ledger-exchange' || auth.state.value !== 'authenticated'
+    || auth.transitionKind.value !== null || !canLeaveLedgerSection()) return
+  // Remount only this disposed controller; its existing tab-local recovery
+  // record is read again, never silently replayed or discarded.
+  ledgerImportInstance.value += 1
+  void nextTick(() => {
+    if (!props.open || active.value !== 'ledger-exchange') return
+    if (detailRef.value) detailRef.value.scrollTop = 0
+    modalRef.value?.querySelector<HTMLElement>('.settings-subnav [aria-current]')?.focus()
+  })
+}
+
 onBeforeUnmount(() => {
   removeLedgerRouteGuard?.()
   closeIntegrity()
@@ -473,7 +487,8 @@ onBeforeUnmount(() => {
               />
               <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" ref="ledgerBudgetSection" settings-hosted
                 @navigate="closeSettings" @saved="shell?.notifyLedgerBudgetSaved?.()" />
-              <LedgerImportWorkspace v-else-if="active === 'ledger-exchange'" ref="ledgerImportSection" />
+              <LedgerImportWorkspace v-else-if="active === 'ledger-exchange'" :key="ledgerImportInstance" ref="ledgerImportSection"
+                @applied="shell?.notifyLedgerBudgetSaved?.()" @reopen="reopenLedgerImport" />
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
               <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />

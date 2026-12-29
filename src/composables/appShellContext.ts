@@ -33,6 +33,7 @@ export interface AppShellContext {
   /** One app-owned budget settings dialog, accessible from any workspace. */
   readonly openLedgerBudgetSettings?: () => void
   readonly ledgerBudgetRevision?: Readonly<Ref<number>>
+  /** Invalidate the Home budget/expense snapshot after a confirmed budget or import write. */
   readonly notifyLedgerBudgetSaved?: () => void
   /** Global AI panel visibility and toolbar actions. */
   readonly globalAiOpen?: Readonly<Ref<boolean>>
