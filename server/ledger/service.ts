@@ -376,6 +376,7 @@ function toTransactionDto(
         ...base,
         type: 'transfer',
         transferKind: transaction.transferKind,
+        ...(transaction.interestExcludedFromBudget ? { interestExcludedFromBudget: true } : {}),
         ...(transaction.feeMode ? { feeMode: transaction.feeMode as LedgerTransferFeeMode } : {}),
         fromAccountId: transaction.fromAccountId,
         toAccountId: transaction.toAccountId,
@@ -580,6 +581,7 @@ export function createLedgerService(
 
     const allowed = new Set(['expectedVersion', 'note'])
     if (transaction.type === 'expense') allowed.add('excludedFromBudget')
+    if (transaction.type === 'transfer' && transaction.transferKind === 'repayment') allowed.add('interestExcludedFromBudget')
     if (transaction.type !== 'adjustment') allowed.add('payee')
     if (transaction.type === 'expense' || transaction.type === 'adjustment') allowed.add('location')
     if (Object.keys(rawRecord).some((key) => !allowed.has(key))) archivedAccount()
@@ -605,6 +607,7 @@ export function createLedgerService(
     patch: LedgerTransactionPatchRequest,
   ): void {
     if (transaction.type !== 'expense' && patch.excludedFromBudget !== undefined) invalidTransactionPatchField('excludedFromBudget')
+    if (transaction.type !== 'transfer' && patch.interestExcludedFromBudget !== undefined) invalidTransactionPatchField('interestExcludedFromBudget')
     if (transaction.type !== 'income' && patch.deductions !== undefined) invalidTransactionPatchField('deductions')
     const inapplicable = transaction.type === 'income' || transaction.type === 'expense'
       ? ['transferKind', 'fromAccountId', 'toAccountId', 'feeMinor', 'feeMode', 'adjustmentCalculatedBalanceMinor', 'adjustmentTargetBalanceMinor']
@@ -1192,6 +1195,9 @@ export function createLedgerService(
             } else if (feeMinor > 0 && transferKind === 'withdrawal') {
               feeMode = request.feeMode ?? 'extra'
             }
+            if (request.interestExcludedFromBudget !== undefined && (transferKind !== 'repayment' || feeMinor <= 0)) {
+              throw ledgerValidationError('Interest budget exclusion requires positive repayment interest', { field: 'interestExcludedFromBudget' })
+            }
             const transferAmountMinor = transferPrincipalMinor(request.amountMinor, transferKind, feeMinor, feeMode)
             const groupId = feeMinor !== 0 ? generatedId(createId) : undefined
 
@@ -1199,6 +1205,7 @@ export function createLedgerService(
               id: generatedId(createId),
               type: 'transfer',
               transferKind,
+              ...(request.interestExcludedFromBudget ? { interestExcludedFromBudget: true } : {}),
               ...(groupId ? { groupId } : {}),
               ...(feeMode ? { feeMode } : {}),
               amountMinor: transferAmountMinor,
@@ -1438,6 +1445,25 @@ export function createLedgerService(
             }
           }
 
+          if (patch.interestExcludedFromBudget !== undefined && (transferKind !== 'repayment' || feeMinor <= 0)) {
+            throw ledgerValidationError('Interest budget exclusion requires positive repayment interest', { field: 'interestExcludedFromBudget' })
+          }
+          const interestExcludedFromBudget = transferKind === 'repayment' && feeMinor > 0
+            && (patch.interestExcludedFromBudget ?? Boolean(transaction.interestExcludedFromBudget))
+
+          // A budget-only edit changes the logical repayment's classification,
+          // not the accounting companion or its version.
+          if (patch.interestExcludedFromBudget !== undefined && rawRecord
+            && Object.keys(rawRecord).every(key => key === 'expectedVersion' || key === 'interestExcludedFromBudget')) {
+            if (interestExcludedFromBudget === Boolean(transaction.interestExcludedFromBudget)) {
+              return toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(id))
+            }
+            const updated = { ...transaction, interestExcludedFromBudget,
+              version: nextVersion(transaction.version), updatedAt: timestamp }
+            if (repository.updateTransaction({ transaction: updated, expectedVersion: transaction.version }) !== 1) versionConflict()
+            return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(id))
+          }
+
           const requestedAmountMinor = hasOwn(patch, 'amountMinor')
             ? patch.amountMinor!
             : transaction.transferKind === 'withdrawal'
@@ -1453,6 +1479,7 @@ export function createLedgerService(
           const updated: TransferTransaction = {
             ...transaction,
             transferKind,
+            interestExcludedFromBudget,
             groupId: nextGroupId,
             feeMode,
             amountMinor: transferAmountMinor,

@@ -111,6 +111,10 @@ const hasPositiveTransferFee = computed(() => {
     return false
   }
 })
+const canExcludeRepaymentInterest = computed(() => {
+  if (props.type !== 'transfer' || transferKind.value !== 'repayment') return false
+  try { return parseLedgerMoney(transferFeeAmount.value, props.currency) > 0 } catch { return false }
+})
 const repaymentFeeIsDiscount = computed(() => transferFeeAmount.value.trim().startsWith('-'))
 const transferFeeLabel = computed(() => transferKind.value === 'repayment'
   ? repaymentFeeIsDiscount.value ? '优惠（可选）' : props.needsTransferFee ? '利息（无则填 0）' : '利息（可选）'
@@ -445,6 +449,10 @@ defineExpose({
           <NCheckbox v-model:checked="excludedFromBudget" size="small" :disabled="saving">排除预算</NCheckbox>
           <small>不计入预算，仍计入实际支出。</small>
         </span>
+        <span v-else-if="type === 'transfer' && transferKind === 'repayment'" class="budget-option">
+          <NCheckbox :checked="canExcludeRepaymentInterest && excludedFromBudget" size="small" :disabled="saving || !canExcludeRepaymentInterest" :aria-disabled="saving || !canExcludeRepaymentInterest" @update:checked="excludedFromBudget = $event">利息排除预算</NCheckbox>
+          <small>仍计入实际支出。</small>
+        </span>
       </template>
       <NInput
         v-model:value="note"
@@ -461,7 +469,7 @@ defineExpose({
 <style scoped>
 .note-field :deep(.n-form-item-label__text) { display: flex; align-items: center; justify-content: space-between; width: 100%; flex-wrap: wrap; }
 .budget-option { display: inline-flex; align-items: center; gap: 6px; }
-.budget-option :deep(.n-checkbox.n-checkbox--show-label) { line-height: 1.25; }
+.budget-option :deep(.n-checkbox.n-checkbox--show-label) { line-height: 1rem; }
 .budget-option small { color: var(--text-muted); font-size: 11px; }
 .ledger-transaction-form-fields { display: grid; gap: 12px; min-width: 0; }
 .ledger-deduction-button { min-width: 0; color: var(--text-muted); }

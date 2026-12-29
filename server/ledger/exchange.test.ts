@@ -648,9 +648,11 @@ describe('Ledger transactional apply', () => {
       expect(() => f.service.patchTransaction(row.id, { ...change, expectedVersion: row.version })).toThrow()
     }
     f.service.patchTransaction(f.expense.id, change)
+    f.service.patchTransaction(f.repayment.id, { expectedVersion: f.repayment.version, interestExcludedFromBudget: true })
     const after = parseLedgerExchangeSnapshotJson(serializeLedgerExchange(f.read()))
     expect(after.fingerprint).not.toBe(snapshot.fingerprint)
     expect(after.state.transactions.find(row => row.id === f.expense.id)).toMatchObject({ excludedFromBudget: true })
+    expect(after.state.transactions.find(row => row.id === f.repayment.id)).toMatchObject({ interestExcludedFromBudget: true })
     expect(after.state.accounts).toEqual(snapshot.state.accounts)
     expect(after.state.projectReferences).toEqual(snapshot.state.projectReferences)
     expect(after.state.checks).toEqual(snapshot.state.checks)
@@ -675,6 +677,29 @@ describe('Ledger transactional apply', () => {
     expect(f.service.getTransaction(f.expense.id)).toMatchObject({
       excludedFromBudget: true, categoryId: request.changeSet.categoryMappings[0]!.toCategoryId,
     })
+  })
+
+  it('preserves repayment interest exclusion through verified backup, proposal and replay', async () => {
+    const { f, apply, plan, request } = setup(f => {
+      f.service.patchTransaction(f.repayment.id, { expectedVersion: f.repayment.version, interestExcludedFromBudget: true })
+      return { changes: [{ kind: 'transaction', id: f.repayment.id, expectedVersion: f.repayment.version + 1,
+        fields: { note: '还款备注' } }], categoryMappings: [] }
+    })
+    const before = parseLedgerExchangeSnapshotJson(serializeLedgerExchange(f.read()))
+    expect(before.state.transactions.find(row => row.id === f.repayment.id)).toMatchObject({ interestExcludedFromBudget: true })
+    expect(plan.reconciliation.before.budgetCycles[0]?.spentMinor).toBe(1234 - 20 + 8)
+    expect(plan.reconciliation.after.budgetCycles).toEqual(plan.reconciliation.before.budgetCycles)
+    expect(() => parseExchangeChangeSet({ ...request.changeSet, changes: [
+      { kind: 'transaction', id: f.repayment.id, expectedVersion: f.repayment.version + 1, fields: { interestExcludedFromBudget: false } },
+    ] })).toThrow()
+    const result = await apply()
+    expect(await apply()).toEqual(result)
+    const after = f.read()
+    expect(after.state.transactions.find(row => row.id === f.repayment.id)).toMatchObject({ interestExcludedFromBudget: true, note: '还款备注' })
+    expect(after.state.accounts).toEqual(before.state.accounts)
+    expect(after.state.checks).toEqual(before.state.checks)
+    expect(after.state.projectReferences).toEqual(before.state.projectReferences)
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(before, after)).not.toThrow()
   })
 
   it('regenerates the shipped synthetic apply response', async () => {

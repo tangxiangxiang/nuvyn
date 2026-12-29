@@ -192,6 +192,7 @@ export function transactionDto(
         ...base,
         type: 'transfer',
         transferKind: transaction.transferKind,
+        ...(transaction.interestExcludedFromBudget ? { interestExcludedFromBudget: true } : {}),
         ...(transaction.feeMode ? { feeMode: transaction.feeMode } : {}),
         fromAccountId: transaction.fromAccountId,
         toAccountId: transaction.toAccountId,
@@ -336,7 +337,8 @@ export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, 
     if (row.groupId && !parent) {
       throw new Error('Budget expense references an unavailable original transaction.')
     }
-    const outside = row.type === 'expense' && Boolean(row.excludedFromBudget)
+    const outside = row.type === 'expense' && (Boolean(row.excludedFromBudget)
+      || (parent?.transferKind === 'repayment' && Boolean(parent.interestExcludedFromBudget)))
     if (outside) excludedMinor = checkedAddMinor(excludedMinor, contribution)
     else spentMinor = checkedAddMinor(spentMinor, contribution)
     if (options?.scope && (options.scope === 'budget-excluded') !== outside) continue

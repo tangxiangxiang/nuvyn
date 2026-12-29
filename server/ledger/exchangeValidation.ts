@@ -187,7 +187,8 @@ export function parseExchangeSnapshot(value: unknown): LedgerExchangeSnapshot {
       if (row.deductions !== undefined) assert(!row.groupId && validStoredIncome(row.amountMinor, row.deductions), 'deductions')
     } else if (type === 'transfer') {
       const row = record(item, { ...common, fromAccountId: id, toAccountId: id, payee: text, transferKind: oneOf(LEDGER_TRANSFER_KINDS) },
-        { ...optional, feeMode: oneOf(['extra', 'deducted']) })
+        { ...optional, feeMode: oneOf(['extra', 'deducted']), interestExcludedFromBudget: bool })
+      if (row.interestExcludedFromBudget !== undefined) assert(row.transferKind === 'repayment' && row.groupId, 'interest budget exclusion')
       assert(row.fromAccountId !== row.toAccountId && (!row.feeMode || row.transferKind === 'withdrawal' && row.groupId), 'transfer')
     } else if (type === 'adjustment') {
       const row = record(item, { ...common, amountMinor: integer, accountId: id,

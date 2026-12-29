@@ -13,6 +13,7 @@ export function transferCompanion(
   if (!charge || (charge.type !== 'expense' && charge.type !== 'income')
     || charge.groupId !== parent.groupId || charge.deletedAt !== parent.deletedAt
     || charge.accountId !== parent.fromAccountId || charge.occurredAt !== parent.occurredAt
+    || (parent.interestExcludedFromBudget && (parent.transferKind !== 'repayment' || charge.type !== 'expense'))
     || (charge.type === 'income' && (parent.transferKind !== 'repayment' || charge.amountMinor >= parent.amountMinor))) return
   const key = parent.transferKind === 'repayment' ? 'interest' : 'fee'
   if (charge.categoryId === categories.findCategoryBySystemKey(key)?.id) return charge

@@ -239,6 +239,7 @@ const LEDGER_EXPENSE_REPLAY_KEYS = [
 ] as const
 
 const LEDGER_TRANSFER_REPLAY_KEYS = [
+  'interestExcludedFromBudget',
   ...LEDGER_TRANSACTION_BASE_REPLAY_KEYS,
   'transferKind',
   'feeMode',
@@ -259,7 +260,7 @@ function transactionReplayKeys(
   keys: readonly string[],
 ): readonly string[] {
   return keys.filter((key) => {
-    if (key === 'excludedFromBudget' || key === 'deductions' || key === 'location' || key === 'groupId' || key === 'feeMode') {
+    if (key === 'interestExcludedFromBudget' || key === 'excludedFromBudget' || key === 'deductions' || key === 'location' || key === 'groupId' || key === 'feeMode') {
       return Object.prototype.hasOwnProperty.call(object, key)
     }
     return true
@@ -511,6 +512,10 @@ function assertLedgerTransactionReplayBody(value: unknown): asserts value is Led
       )
       assertReplayEnum(object.type, ['transfer'], 'transfer response.type')
       assertReplayEnum(object.transferKind, ['general', 'repayment', 'withdrawal'], 'transfer response.transferKind')
+      if ('interestExcludedFromBudget' in object) {
+        assertReplayBoolean(object.interestExcludedFromBudget, 'transfer response.interestExcludedFromBudget')
+        if (object.transferKind !== 'repayment' || !object.groupId) replayResponseError('Invalid interest budget exclusion')
+      }
       if (Object.prototype.hasOwnProperty.call(object, 'feeMode')) {
         assertReplayEnum(object.feeMode, ['extra', 'deducted'], 'transfer response.feeMode')
       }

@@ -150,14 +150,8 @@ const router = createRouter({
     {
       path: '/ledger/import',
       name: 'ledger-import',
-      component: () => import('../views/LedgerImportView.vue'),
-      meta: {
-        fullWidth: true,
-        workspace: true,
-        workspaceKind: 'ledger',
-        chromeStyle: 'workspace',
-        sidebar: false,
-      },
+      // Existing bookmarks resolve to the embedded Settings section.
+      redirect: to => ({ name: 'ledger', query: { ...to.query, importSettings: '1' }, hash: to.hash }),
     },
     {
       path: '/ledger/budget',

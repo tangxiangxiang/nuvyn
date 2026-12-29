@@ -195,6 +195,8 @@ export interface ExpenseTransaction extends LedgerTransactionBase {
 }
 
 export interface TransferTransaction extends LedgerTransactionBase {
+  /** Excludes positive repayment interest only; never affects principal or actual spend. */
+  readonly interestExcludedFromBudget?: boolean
   readonly type: 'transfer'
   readonly transferKind: LedgerTransferKind
   readonly feeMode?: LedgerTransferFeeMode
@@ -649,6 +651,7 @@ export function ledgerTransactionFromRow(row: unknown): LedgerTransaction {
         ...withoutPayee,
         type: 'transfer',
         transferKind,
+        ...(record.interest_excluded_from_budget === 1 ? { interestExcludedFromBudget: true } : {}),
         ...(feeMode === null ? {} : { feeMode }),
         fromAccountId: transferFrom,
         toAccountId: transferTo,

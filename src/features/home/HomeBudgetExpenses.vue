@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
       <header class="home-panel-heading">
         <h2 id="home-budget-title">{{ t('ledger.budget.title') }}</h2>
         <div class="budget-actions">
-          <span v-if="budget">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
+          <span v-if="budget" :title="budget.nextStart ? t('home.budget_range_end_exclusive') : undefined">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ (budget.nextStart ?? budget.cycle.end).replaceAll('-', '.') }}</span>
           <NTooltip :disabled="!canHover">
             <template #trigger>
               <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="shell?.openLedgerBudgetSettings?.()">

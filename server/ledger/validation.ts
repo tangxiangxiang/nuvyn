@@ -332,6 +332,12 @@ function budgetExclusion(record: UnknownRecord) {
   return { excludedFromBudget: record.excludedFromBudget }
 }
 
+function interestBudgetExclusion(record: UnknownRecord) {
+  if (!hasOwn(record, 'interestExcludedFromBudget')) return {}
+  if (typeof record.interestExcludedFromBudget !== 'boolean') throw ledgerValidationError('Invalid interest budget exclusion')
+  return { interestExcludedFromBudget: record.interestExcludedFromBudget }
+}
+
 function parseIncomeOrExpenseCreate(
   value: unknown,
   type: 'income' | 'expense',
@@ -362,7 +368,7 @@ function parseIncomeOrExpenseCreate(
 function parseTransferCreate(value: unknown): LedgerTransferCreateRequest {
   const record = asRecord(value)
   assertExactKeys(record, [
-    'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode',
+    'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode', 'interestExcludedFromBudget',
     'fromAccountId', 'toAccountId', 'occurredAt', 'location', 'payee', 'note',
   ], ['type', 'amountMinor', 'fromAccountId', 'toAccountId', 'occurredAt'])
   if (parseTransactionType(record) !== 'transfer') {
@@ -370,6 +376,7 @@ function parseTransferCreate(value: unknown): LedgerTransferCreateRequest {
   }
   return {
     type: 'transfer',
+    ...interestBudgetExclusion(record),
     ...(hasOwn(record, 'transferKind') ? { transferKind: parseTransferKind(record) } : {}),
     amountMinor: parseAmountMinor(record),
     ...(hasOwn(record, 'feeMinor') ? { feeMinor: parseOptionalFeeMinor(record) } : {}),
@@ -568,6 +575,7 @@ export interface LedgerTransactionPatchRequest {
   readonly occurredAt?: number
   readonly location?: string
   readonly excludedFromBudget?: boolean
+  readonly interestExcludedFromBudget?: boolean
   readonly payee?: string
   readonly note?: string
   readonly adjustmentCalculatedBalanceMinor?: number
@@ -577,7 +585,7 @@ export interface LedgerTransactionPatchRequest {
 export function parseTransactionPatchRequest(value: unknown, existingNote?: string): LedgerTransactionPatchRequest {
   const record = asRecord(value)
   const mutableKeys = [
-    'excludedFromBudget', 'grossAmountMinor', 'deductions',
+    'excludedFromBudget', 'interestExcludedFromBudget', 'grossAmountMinor', 'deductions',
     'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode', 'accountId', 'fromAccountId', 'toAccountId', 'categoryId',
     'occurredAt', 'location', 'payee', 'note', 'adjustmentCalculatedBalanceMinor',
     'adjustmentTargetBalanceMinor',
@@ -589,6 +597,7 @@ export function parseTransactionPatchRequest(value: unknown, existingNote?: stri
   return {
     expectedVersion: parseExpectedVersion(record),
     ...budgetExclusion(record),
+    ...interestBudgetExclusion(record),
     ...parseIncomeFields(record),
     ...(hasOwn(record, 'type') ? { type: parseTransactionType(record) } : {}),
     ...(hasOwn(record, 'transferKind') ? { transferKind: parseTransferKind(record) } : {}),

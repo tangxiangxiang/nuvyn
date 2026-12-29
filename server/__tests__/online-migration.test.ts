@@ -13,7 +13,7 @@ import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
 import { createAuthRuntime, installAuthRuntimeForTesting, resetAuthRuntimeForTesting } from '../auth/runtime.js'
 import { createSession } from '../auth/session.js'
-import { applyMigrations } from '../db.js'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { InstanceWriteBarrier, instanceWriteBarrier, instanceWriteBoundary, ONLINE_EXPORT_PATH } from '../migration/barrier.js'
 import {
   acquireOnlineWorkspace, checkOnlineWorkspace, DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace,
@@ -316,7 +316,7 @@ describe('online migration API', () => {
     const make = (key: string, fields: Record<string, unknown>) => JSON.parse(service.createTransaction(parseTransactionCreateRequest({ occurredAt: now - 1000, ...fields }), key).responseBodyJson)
     const income = make('salary', { type: 'income', accountId: account.id, categoryId: salary.id, amountMinor: 8000, grossAmountMinor: 10000,
       deductions: [{ id: 'tax', name: 'Tax', amountMinor: 2000 }] })
-    make('repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: account.id, toAccountId: loan.id, amountMinor: 5000, feeMinor: 123 })
+    const repayment = make('repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: account.id, toAccountId: loan.id, amountMinor: 5000, feeMinor: 123, interestExcludedFromBudget: true })
     const phone = make('phone', { type: 'expense', accountId: account.id, categoryId: expense.id, amountMinor: 400000, excludedFromBudget: true })
     expect(phone.excludedFromBudget).toBe(true)
     const recycled = make('recycled', { type: 'expense', accountId: account.id, categoryId: expense.id, amountMinor: 100 })
@@ -374,6 +374,7 @@ describe('online migration API', () => {
     const result = JSON.parse(originalResponse)
     expect(result).toMatchObject({ status: 'applied', reconciliationPassed: true, backupId: proof.backupId, changed: { accounts: 1 } })
     expect(service.getTransaction(phone.id)).toMatchObject({ excludedFromBudget: true, note: 'Device' })
+    expect(service.getTransaction(repayment.id)).toMatchObject({ interestExcludedFromBudget: true })
     const replayed = await apply(input, 'actual-apply')
     expect(replayed.status).toBe(201)
     expect(await replayed.text()).toBe(originalResponse)
@@ -383,7 +384,7 @@ describe('online migration API', () => {
     await mkdir(stage, { mode: 0o700 })
     const restored = await packages.stageRestorePackage(output, stage, Buffer.from(packagePassword), healthySignal, {})
     const candidate = new Database(path.join(restored.directory, 'data', 'nuvyn.db'), { readonly: true })
-    try { expect(createLedgerExchangeSnapshot(candidate, { now: () => now })).toEqual(baseline); expect(checkDatabase(candidate)).toBe(93) }
+    try { expect(createLedgerExchangeSnapshot(candidate, { now: () => now })).toEqual(baseline); expect(checkDatabase(candidate)).toBe(LATEST_SCHEMA_VERSION) }
     finally { candidate.close() }
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1', 'active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   }, 30_000)

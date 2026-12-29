@@ -631,7 +631,7 @@ test('Home cat rests with grounded full-body frames, gentle blinking and seated 
   expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
 
-test('Home cat sleeps without pulling distant yarn and wakes on interaction', async ({ page }, testInfo) => {
+test('Home cat sleeps without pulling distant yarn and responds calmly to petting', async ({ page }, testInfo) => {
   await page.addInitScript(() => { Math.random = () => .65 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
@@ -644,6 +644,9 @@ test('Home cat sleeps without pulling distant yarn and wakes on interaction', as
   await ball.focus()
   for (let i = 0; i < 8; i++) await ball.press('ArrowRight')
   const distant = await stage.locator('.cat-ball-track').boundingBox()
+  // Keyboard focus intentionally freezes autonomous motion. Release it once
+  // the yarn has been placed, so the sleep scenario actually permits idling.
+  await ball.blur()
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(stage).toHaveAttribute('data-pose', 'nap', { timeout: 8000 })
   const strip = stage.locator('.cat-rest img')
@@ -654,11 +657,28 @@ test('Home cat sleeps without pulling distant yarn and wakes on interaction', as
   expect(await cat.boundingBox()).toEqual(original)
   expect(await stage.locator('.cat-ball-track').boundingBox()).toEqual(distant)
   await cat.screenshot({ path: testInfo.outputPath('nap.png') })
+  // Petting now preserves a grounded resting posture rather than waking the
+  // cat into a standing sprite. Capture the short reaction in one frame.
+  await stage.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.dataset.pose !== 'petting') return
+      const image = el.querySelector('.cat-rest img')!
+      const { x, y, width, height } = el.querySelector('.cat-track')!.getBoundingClientRect()
+      el.setAttribute('data-test-nap-petting', JSON.stringify({
+        rest: el.dataset.petRest, row: getComputedStyle(image).top,
+        visible: image.getBoundingClientRect().height > 0, track: { x, y, width, height },
+      }))
+      observer.disconnect()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
   await stage.getByRole('button', { name: '抚摸小猫', exact: true }).click()
-  await expect(stage).toHaveAttribute('data-pose', 'petting')
-  await expect(strip).toBeHidden()
-  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage).toHaveAttribute('data-test-nap-petting', /nap/)
+  expect(JSON.parse((await stage.getAttribute('data-test-nap-petting'))!))
+    .toEqual({ rest: 'nap', row: '-96px', visible: true, track: original })
+  await expect(stage).toHaveAttribute('data-pose', 'nap')
   expect(await stage.locator('.cat-ball-track').boundingBox()).toEqual(distant)
+  expect(await cat.boundingBox()).toEqual(original)
 })
 
 test('Home cat runs with the complete frame strip and a stride-timed loop', async ({ page }) => {
@@ -2135,8 +2155,13 @@ test.describe('Home cat touch feeding', () => {
       // touch gesture, not the separate long-distance travel scenario.
       const target = { x: Math.min(base.x + base.width - 20, cat.x + cat.width + 28), y: base.y + 20 }
       await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [target] })
+      // Chromium may deliver a coalesced touch move on the next frame.
+      // Wait for the actual held-bowl geometry, not the CDP dispatch reply.
+      await expect.poll(async () => {
+        const held = (await bowl.boundingBox())!
+        return held.x + held.width / 2
+      }).toBeCloseTo(target.x, 0)
       const held = (await bowl.boundingBox())!
-      expect(held.x + held.width / 2).toBeCloseTo(target.x, 0)
       expect(held.y + held.height).toBeLessThan(base.y + base.height - 10)
       await page.screenshot({ path: testInfo.outputPath('touch-bowl-held.png') })
       await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })

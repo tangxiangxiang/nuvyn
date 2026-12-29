@@ -5,7 +5,7 @@
 
 ## 预算排除
 
-v93 在普通支出上保存 `excluded_from_budget`，默认 0。预算投影先应用统计排除，再按交易属性分摊带符号的支出贡献。Ledger 预算、首页预算和导入对账共享 `projectLedgerBudgetExpenseSources`。首页分类和周期明细保留全部实际贡献，交易历史通过 `budget-expense` 和 `budget-excluded` 分别查看计入和排除的记录。组合交易按原交易归集，附属项不可单独编辑。
+v93 在普通支出上保存 `excluded_from_budget`，默认 0。v94 在还款主交易上保存 `interest_excluded_from_budget`，默认 0；仅有正利息的还款可排除利息，不改变本金、实际支出、优惠或账户余额。预算投影先应用统计排除，再按交易属性分摊带符号的支出贡献。Ledger 预算、首页预算和导入对账共享 `projectLedgerBudgetExpenseSources`。首页分类和周期明细仅包含计入预算的贡献，Ledger 实际收支统计保留全部实际贡献，交易历史通过 `budget-expense` 和 `budget-excluded` 分别查看计入和排除的记录。组合交易按原交易归集，附属项不可单独编辑。
 
 ## Ledger as a Personal OS Workspace
 

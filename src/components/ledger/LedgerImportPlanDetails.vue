@@ -109,8 +109,8 @@ function transactionContext(row: LedgerImportDifference): string {
     <div class="section-heading"><h3>差异详情</h3><span>{{ count }} 项</span></div>
     <div class="filters">
       <NInput v-model:value="search" placeholder="搜索名称、字段或值" clearable :input-props="{ 'aria-label': '搜索差异' }" />
-      <NSelect v-model:value="group" :options="groupOptions" aria-label="对象类型" />
-      <NSelect v-model:value="source" :options="sourceOptions" :disabled="group === 'noop' || group === 'warnings'" aria-label="变化类型" />
+      <NSelect v-model:value="group" :options="groupOptions" :to="'.settings-backdrop'" aria-label="对象类型" />
+      <NSelect v-model:value="source" :options="sourceOptions" :to="'.settings-backdrop'" :disabled="group === 'noop' || group === 'warnings'" aria-label="变化类型" />
     </div>
     <div v-if="group === 'warnings'" ref="rowsRegion" class="rows ledger-scroll-area" tabindex="0" aria-label="警告列表">
       <p v-for="warning in plan.warnings.slice(...range)" :key="warning" class="context">{{ warning === 'ledger-exchange-no-changes' ? '没有需要应用的修改。' : warning }}</p>

@@ -10,6 +10,7 @@ test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440
 const budgetApi = '/api/ledger/budgets'
 const displayed = (date: string) => date.replaceAll('-', '.')
 const range = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(end)}`
+const homeRange = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(Temporal.PlainDate.from(end).add({ days: 1 }).toString())}`
 
 test('legacy budget link opens settings and applying a start day immediately updates the current period', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
@@ -78,7 +79,7 @@ test('Home reflects the global start day in expense overview, details and histor
   try {
     await page.goto('/')
     const home = page.getByRole('region', { name: '预算', exact: true })
-    await expect(home).toContainText(range(initial.cycle))
+    await expect(home).toContainText(homeRange(initial.cycle))
     await page.screenshot({ path: testInfo.outputPath('cycle-home-before.png'), animations: 'disabled' })
     await home.getByRole('button', { name: '预算设置' }).click()
     const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
@@ -114,9 +115,9 @@ test('Home reflects the global start day in expense overview, details and histor
     await page.screenshot({ path: testInfo.outputPath('cycle-settings-after.png'), animations: 'disabled' })
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
-    await expect(home).toContainText(range(current))
+    await expect(home).toContainText(homeRange(current))
     releaseOld()
-    await expect(home).toContainText(range(current))
+    await expect(home).toContainText(homeRange(current))
     const overview = await (await request.get(budgetApi + '/current/overview')).json() as LedgerBudgetExpenseOverview
     expect(overview.budget.cycle).toEqual(current)
     expect(overview.categories.reduce((sum, row) => sum + row.amountMinor, 0)).toBe(overview.budget.spentMinor)
@@ -210,7 +211,7 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     const home = page.getByRole('region', { name: '预算', exact: true })
     await expect(home.getByRole('heading', { name: '预算', exact: true })).toHaveText('预算')
-    await expect(home).toContainText(range(budget.cycle))
+    await expect(home).toContainText(homeRange(budget.cycle))
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]3,000/)
     const projects = page.getByRole('region', { name: '项目', exact: true })
     await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
@@ -297,11 +298,13 @@ test('rapid budget navigation only applies the newest period response', async ({
   await expect(nav).not.toContainText(displayed(initial.previousStart!))
 })
 
-test('Ledger opens the same budget dialog from Settings and retains its workspace state', async ({ page, request }) => {
+test('Ledger renders budget management inside Settings and retains its workspace state', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const current = await (await request.get(budgetApi)).json() as LedgerBudget
   const candidate = [10, 15, 25].find(day => day !== current.startDay)!
+  const overview = page.waitForResponse(response => new URL(response.url()).pathname === '/api/ledger/overview' && response.ok())
   await page.goto('/ledger', { waitUntil: 'domcontentloaded' })
+  await overview
   await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
   const originalUrl = page.url()
   const dashboard = page.getByTestId('ledger-dashboard')
@@ -314,10 +317,9 @@ test('Ledger opens the same budget dialog from Settings and retains its workspac
     const settings = page.locator('.settings-modal')
     await settings.getByRole('button', { name: '账本', exact: true }).click()
     await expect(settings.getByRole('button', { name: '预算', exact: true })).toHaveAttribute('aria-current', 'page')
-    await settings.getByRole('button', { name: '预算', exact: true }).click()
-    const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
-    await expect(modal).toBeVisible()
-    await expect(settings).toHaveCount(0)
+    const modal = settings
+    await expect(modal.locator('.budget-manager')).toBeVisible()
+    await expect(page.getByRole('dialog', { name: '预算设置', exact: true })).toHaveCount(0)
     await expect(page).toHaveURL(originalUrl)
     const day = modal.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
     await day.locator('.n-select').click()

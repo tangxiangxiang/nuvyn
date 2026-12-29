@@ -30,7 +30,7 @@ describe('budget cycles', () => {
     const { db, ledger, repo } = fixture(92)
     expect(checkDatabase(db, 92)).toBe(92)
     applyMigrations(db)
-    expect(checkDatabase(db)).toBe(93)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     const now = Date.parse('2025-02-25T12:34:56.123Z')
     const budget = createLedgerBudgetService(db, () => now)
     budget.change({ kind: 'default', amountMinor: 300000 })
@@ -97,6 +97,65 @@ describe('budget cycles', () => {
     const deleted = ledger.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries[0]!
     ledger.restoreDeletedTransaction(phone.id, { batchId: deleted.batchId, expectedVersion: deleted.transaction.version })
     expect(budget.read('2025-01-20')?.excludedMinor).toBe(400000)
+  })
+
+  it('excludes positive repayment interest without changing actual cash flow or the companion', () => {
+    const now = Date.parse('2026-12-25T12:00:00Z')
+    const { db, ledger, repo } = fixture(undefined, 'Asia/Shanghai', () => now)
+    const budget = createLedgerBudgetService(db, () => now)
+    budget.change({ kind: 'default', amountMinor: 300000 })
+    for (const [name, type, nature, openingBalanceMinor] of [
+      ['Bank', 'bank', 'asset', 1000000], ['Loan', 'loan', 'liability', 500000],
+    ] as const) {
+      ledger.createAccount(parseAccountCreateRequest({ name, type, nature, openingBalanceMinor,
+        openingDate: '2026-01-01', currency: 'CNY' }), name)
+    }
+    const accounts = ledger.listAccounts(false)
+    const bank = accounts.find(row => row.nature === 'asset')!
+    const loan = accounts.find(row => row.nature === 'liability')!
+    const request = { type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id,
+      toAccountId: loan.id, amountMinor: 10000, feeMinor: 2000, occurredAt: now }
+    const create = (key: string, fields: Record<string, unknown> = {}) =>
+      JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({ ...request, ...fields }), key).responseBodyJson)
+    const regular = create('regular')
+    const excluded = create('excluded', { interestExcludedFromBudget: true })
+    expect(create('excluded', { interestExcludedFromBudget: true })).toEqual(excluded)
+    const rebate = create('rebate', { feeMinor: -300 })
+    const balances = ledger.listAccounts(false)
+    const companion = repo.listTransactionsByGroupId(excluded.groupId).find(row => row.type === 'expense')!
+    expect(budget.readCurrent()).toMatchObject({ spentMinor: 1700, excludedMinor: 2000, actualExpenseMinor: 3700 })
+    const overview = budget.readCurrentExpenseOverview()!
+    expect(overview.categories.map(row => row.amountMinor)).toEqual([1700])
+    expect(budget.readCurrentExpenses()?.rows.map(row => row.id)).toEqual(expect.arrayContaining([regular.id, rebate.id]))
+    expect(budget.readCurrentExpenses()?.rows.map(row => row.id)).not.toContain(excluded.id)
+    const range = ledgerBudgetExpenseRange('2026-12-01', '2026-12-31', 'Asia/Shanghai')
+    const history = () => createLedgerProjections(repo).listTransactions(parseTransactionQuery({
+      type: 'budget-excluded', from: String(range.from), to: String(range.to),
+    }))
+    expect(history().transactions).toMatchObject([{ id: excluded.id, interestExcludedFromBudget: true, budgetExpenseMinor: 2000 }])
+    expect(() => create('zero', { feeMinor: 0, interestExcludedFromBudget: true })).toThrow()
+    expect(() => create('negative', { feeMinor: -1, interestExcludedFromBudget: true })).toThrow()
+    expect(() => ledger.patchTransaction(rebate.id, { expectedVersion: 1, interestExcludedFromBudget: true })).toThrow()
+    expect(() => ledger.patchTransaction(companion.id, { expectedVersion: 1, interestExcludedFromBudget: true })).toThrow()
+    const restored = ledger.patchTransaction(excluded.id, { expectedVersion: 1, interestExcludedFromBudget: false })
+    expect(restored.version).toBe(2)
+    expect(repo.listTransactionsByGroupId(excluded.groupId).find(row => row.id === companion.id)).toEqual(companion)
+    expect(ledger.listAccounts(false)).toEqual(balances)
+    expect(budget.readCurrent()).toMatchObject({ spentMinor: 3700 })
+    expect(history().transactions).toEqual([])
+    expect(() => ledger.patchTransaction(excluded.id, { expectedVersion: 1, interestExcludedFromBudget: true })).toThrow()
+    const toggled = ledger.patchTransaction(excluded.id, { expectedVersion: 2, interestExcludedFromBudget: true })
+    expect(ledger.patchTransaction(excluded.id, { expectedVersion: toggled.version, interestExcludedFromBudget: true })).toEqual(toggled)
+    ledger.deleteTransaction(excluded.id, { expectedVersion: toggled.version })
+    expect(history().transactions).toEqual([])
+    const deleted = ledger.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries[0]!
+    expect(ledger.restoreDeletedTransaction(excluded.id, { batchId: deleted.batchId, expectedVersion: deleted.transaction.version })).toBeDefined()
+    expect(history().transactions).toMatchObject([{ id: excluded.id, interestExcludedFromBudget: true, budgetExpenseMinor: 2000 }])
+    expect(ledger.listAccounts(false)).toEqual(balances)
+    const updated = ledger.patchTransaction(excluded.id, { expectedVersion: ledger.getTransaction(excluded.id).version, feeMinor: -100 })
+    expect(updated).not.toHaveProperty('interestExcludedFromBudget')
+    expect(budget.readCurrent()?.spentMinor).toBe(1600)
+    expect(history().transactions).toEqual([])
   })
 
   it('upgrades v80 without altering settings or synthesizing budgets', () => {

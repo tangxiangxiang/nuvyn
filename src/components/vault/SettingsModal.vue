@@ -37,6 +37,8 @@ import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
 import { AppShellContextKey } from '../../composables/appShellContext'
+import LedgerBudgetManagement from '../ledger/LedgerBudgetManagement.vue'
+import LedgerImportWorkspace from '../ledger/LedgerImportWorkspace.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
 import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.vue'
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
@@ -48,6 +50,7 @@ import type { AttachmentReference } from '../../../shared/attachmentProtocol'
 
 const props = withDefaults(defineProps<{
   open: boolean
+  initialSection?: 'ledger-exchange'
   /** Host-level guard supplied by the active embedded Settings page. */
   activeSectionCanLeave?: boolean
 }>(), {
@@ -114,6 +117,15 @@ async function locateIntegrityReference(source: IntegrityIssue['source']): Promi
 }
 
 const aiSection = ref<{ canLeave: () => Promise<boolean>; editorOpen?: boolean } | null>(null)
+const ledgerBudgetSection = ref<InstanceType<typeof LedgerBudgetManagement> | null>(null)
+const ledgerImportSection = ref<InstanceType<typeof LedgerImportWorkspace> | null>(null)
+
+function canLeaveLedgerSection(): boolean {
+  return !ledgerBudgetSection.value?.saving && (ledgerImportSection.value?.canLeave() ?? true)
+}
+// Settings is also mounted by the app shell, outside RouterView. A scoped
+// global guard protects embedded operations from browser back/navigation.
+const removeLedgerRouteGuard = router?.beforeEach(() => !props.open || canLeaveLedgerSection())
 const modalRef = ref<HTMLElement | null>(null)
 const migrationSummary = ref<MetadataMigrationSummary | null>(null)
 const cleanupPreview = ref<FrontmatterCleanupPreview | null>(null)
@@ -180,6 +192,18 @@ function categoryLabel(id: CategoryId): string {
 const closeButton = ref<InstanceType<typeof NButton> | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
 let leaving = false
+
+// Submitting a budget disables the focused Save button; once the operation
+// finishes, return lost focus to the existing subpage tab so Escape and Tab
+// continue to work inside Settings.
+watch(() => ledgerBudgetSection.value?.saving ?? false, (saving, wasSaving) => {
+  if (saving || !wasSaving || !props.open || active.value !== 'ledger-budget') return
+  const focused = document.activeElement
+  const modal = modalRef.value
+  if (modal && (focused === document.body || (modal.contains(focused) && focused?.matches(':disabled')))) {
+    modal.querySelector<HTMLElement>('.settings-subnav [aria-current]')?.focus()
+  }
+}, { flush: 'post' })
 
 async function load() {
   const migration = await getMetadataMigrationStatus().catch(() => null)
@@ -256,8 +280,8 @@ async function previewCleanup() {
 }
 
 function openSettings() {
-  activeCategory.value = 'general'
-  rememberedSections.value = {}
+  activeCategory.value = props.initialSection === 'ledger-exchange' ? 'ledger' : 'general'
+  rememberedSections.value = props.initialSection === 'ledger-exchange' ? { ledger: 'ledger-exchange' } : {}
   trap.activate()
   void nextTick(() => closeButton.value?.$el.focus())
   void load()
@@ -286,7 +310,7 @@ function onKeydown(e: KeyboardEvent) {
 
 async function leaveSection(action: () => void): Promise<void> {
   const modal = modalRef.value
-  if (!modal || leaving || (active.value === 'tags' && !props.activeSectionCanLeave)) return
+  if (!modal || leaving || !canLeaveLedgerSection() || (active.value === 'tags' && !props.activeSectionCanLeave)) return
   leaving = true
   try {
     if (aiSection.value && !await aiSection.value.canLeave()) return
@@ -297,39 +321,7 @@ async function leaveSection(action: () => void): Promise<void> {
 }
 
 const attachmentPath = ref('')
-async function navigate(category: CategoryId, section: SectionId, imagePath = '', selectingCategory = false): Promise<void> {
-  if (section === 'ledger-budget' && !selectingCategory) {
-    await leaveSection(() => {
-      if (!shell?.openLedgerBudgetSettings) return
-      const owner = auth.user.value?.id
-      const workspace = route?.fullPath
-      emit('close')
-      // Let the Settings focus trap release before the app-owned modal mounts.
-      void nextTick(async () => {
-        await nextTick()
-        if (auth.user.value?.id === owner && route?.fullPath === workspace) shell.openLedgerBudgetSettings?.()
-      })
-    })
-    return
-  }
-  if (section === 'ledger-exchange') {
-    await leaveSection(() => {
-      if (!router || auth.state.value !== 'authenticated' || auth.transitionKind.value !== null) return
-      const session = captureAuthSessionGeneration()
-      const owner = auth.user.value?.id
-      const workspace = route?.fullPath
-      emit('close')
-      // Release the Settings focus trap before navigating to the existing workspace.
-      void nextTick(async () => {
-        await nextTick()
-        if (session === captureAuthSessionGeneration() && auth.state.value === 'authenticated'
-          && auth.transitionKind.value === null && auth.user.value?.id === owner && route?.fullPath === workspace) {
-          await router.push({ name: 'ledger-import' })
-        }
-      })
-    })
-    return
-  }
+async function navigate(category: CategoryId, section: SectionId, imagePath = ''): Promise<void> {
   if (category === activeCategory.value && section === active.value) return
   await leaveSection(() => {
     attachmentPath.value = imagePath
@@ -347,7 +339,7 @@ async function navigate(category: CategoryId, section: SectionId, imagePath = ''
 }
 
 function selectCategory(category: CategoryId) {
-  return navigate(category, rememberedSections.value[category] ?? CATEGORIES[category].sections[0].id, '', true)
+  return navigate(category, rememberedSections.value[category] ?? CATEGORIES[category].sections[0].id)
 }
 
 function onCategoryChange(event: Event) {
@@ -363,6 +355,7 @@ function closeSettings() {
 }
 
 onBeforeUnmount(() => {
+  removeLedgerRouteGuard?.()
   closeIntegrity()
   void trap.deactivate()
 })
@@ -478,9 +471,9 @@ onBeforeUnmount(() => {
                 @restore="restoreOriginalFrontmatter"
                 @remove="removeFrontmatter"
               />
-              <div v-else-if="active === 'ledger-budget'">
-                <NButton size="small" secondary @click="navigate('ledger', 'ledger-budget')">{{ t('ledger.budget.settings') }}</NButton>
-              </div>
+              <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" ref="ledgerBudgetSection" settings-hosted
+                @navigate="closeSettings" @saved="shell?.notifyLedgerBudgetSaved?.()" />
+              <LedgerImportWorkspace v-else-if="active === 'ledger-exchange'" ref="ledgerImportSection" />
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
               <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />

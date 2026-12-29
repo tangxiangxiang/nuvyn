@@ -147,7 +147,7 @@ function isSafeTransactionPayload(value: unknown): value is LedgerTransactionCre
 
   if (value.type === 'transfer') {
     const allowedKeys = new Set([
-      'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode',
+      'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode', 'interestExcludedFromBudget',
       'fromAccountId', 'toAccountId', 'occurredAt', 'location', 'payee', 'note',
     ])
     const requiredKeys = ['type', 'amountMinor', 'fromAccountId', 'toAccountId', 'occurredAt', 'note']
@@ -160,6 +160,8 @@ function isSafeTransactionPayload(value: unknown): value is LedgerTransactionCre
       && (value.feeMinor === undefined || safeInteger(value.feeMinor)
         && (value.feeMinor >= 0 || value.transferKind === 'repayment'))
       && (value.feeMode === undefined || value.feeMode === 'extra' || value.feeMode === 'deducted')
+      && (value.interestExcludedFromBudget === undefined || typeof value.interestExcludedFromBudget === 'boolean'
+        && value.transferKind === 'repayment' && safeInteger(value.feeMinor) && value.feeMinor > 0)
       && (value.location === undefined || typeof value.location === 'string')
       && (value.payee === undefined || typeof value.payee === 'string')
       && typeof value.note === 'string'

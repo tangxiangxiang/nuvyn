@@ -141,7 +141,8 @@ function reset(): void {
   occurredAt.value = store.settings.value?.timezone
     ? localDateTimeInputFromInstant(value.occurredAt, store.settings.value.timezone)
     : ''
-  excludedFromBudget.value = value.type === 'expense' && Boolean(value.excludedFromBudget)
+  excludedFromBudget.value = value.type === 'expense' ? Boolean(value.excludedFromBudget)
+    : value.type === 'transfer' && Boolean(value.interestExcludedFromBudget)
   location.value = value.location ?? ''
   payee.value = value.type !== 'adjustment' ? value.payee : ''
   note.value = value.note
@@ -166,6 +167,7 @@ watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, tr
 
 watch(transferKind, () => {
   if (resetting || transaction.value.type !== 'transfer') return
+  excludedFromBudget.value = false
   if (transferKind.value === 'general') {
     transferFeeAmount.value = ''
     transferFeeMode.value = null
@@ -324,10 +326,15 @@ async function submit(): Promise<void> {
     const initial = initialSnapshot.value
     const budgetPatch = initial && initial.excludedFromBudget !== excludedFromBudget.value
       ? { excludedFromBudget: excludedFromBudget.value } : {}
-    if (transaction.value.type === 'expense' && initial && 'excludedFromBudget' in budgetPatch
+    const interestPatch = transaction.value.type === 'transfer' && transferKind.value === 'repayment'
+      && initial && initial.excludedFromBudget !== excludedFromBudget.value
+      ? { interestExcludedFromBudget: excludedFromBudget.value } : {}
+    if (initial && (transaction.value.type === 'expense' && 'excludedFromBudget' in budgetPatch
+      || 'interestExcludedFromBudget' in interestPatch)
       && JSON.stringify({ ...snapshot(), excludedFromBudget: initial.excludedFromBudget }) === JSON.stringify(initial)) {
       const updated = await store.patchTransaction(transaction.value.id, {
-        expectedVersion: transaction.value.version, excludedFromBudget: excludedFromBudget.value,
+        expectedVersion: transaction.value.version,
+        ...(transaction.value.type === 'expense' ? budgetPatch : interestPatch),
       })
       emit('saved', updated)
       return
@@ -380,6 +387,8 @@ async function submit(): Promise<void> {
               transferKind: transferKind.value,
               amountMinor: financial.amountMinor,
               feeMinor: financial.feeMinor,
+              ...(transferKind.value === 'repayment' && financial.feeMinor > 0
+                ? { interestExcludedFromBudget: excludedFromBudget.value } : {}),
               ...(financial.feeMinor > 0 && transferKind.value === 'withdrawal'
                 ? { feeMode: financial.feeMode }
                 : {}),
@@ -389,7 +398,7 @@ async function submit(): Promise<void> {
               payee: payee.value.trim(),
               note: note.value,
             }
-      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'expense' ? { location: location.value.trim(), ...budgetPatch } : {}), payee: payee.value.trim(), note: note.value }
+      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'expense' ? { location: location.value.trim(), ...budgetPatch } : interestPatch), payee: payee.value.trim(), note: note.value }
     const updated = await store.patchTransaction(transaction.value.id, body)
     emit('saved', updated)
   } catch (cause) {

@@ -387,6 +387,8 @@ export interface LedgerExpenseTransactionDto extends LedgerTransactionDtoBase {
 }
 
 export interface LedgerTransferTransactionDto extends LedgerTransactionDtoBase {
+  /** Excludes positive repayment interest only; never affects principal or actual spend. */
+  readonly interestExcludedFromBudget?: boolean
   readonly type: 'transfer'
   readonly transferKind: LedgerTransferKind
   readonly feeMode?: LedgerTransferFeeMode
@@ -453,6 +455,8 @@ export interface LedgerExpenseCreateRequest {
 }
 
 export interface LedgerTransferCreateRequest {
+  /** Excludes positive repayment interest only; never affects principal or actual spend. */
+  readonly interestExcludedFromBudget?: boolean
   readonly type: 'transfer'
   readonly transferKind?: LedgerTransferKind
   /** Principal, or requested withdrawal amount before a fee is applied. */

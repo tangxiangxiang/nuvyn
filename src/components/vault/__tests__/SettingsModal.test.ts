@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { h, nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { routerKey } from 'vue-router'
 import { NCheckbox, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -179,13 +179,39 @@ const migration = {
 
 const wrappers: VueWrapper[] = []
 
-function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean; openBudget?: () => void; openExchange?: (location: { name: string }) => unknown } = {}) {
+function mountSettings(options: {
+  withTags?: boolean
+  startOnGeneral?: boolean
+  budgetSaved?: () => void
+  budgetSaving?: () => boolean
+  canLeaveExchange?: () => boolean
+  beforeEach?: (guard: () => boolean) => () => void
+} = {}) {
   const wrapper = mount(SettingsModal, {
     props: { open: true },
-    global: { provide: {
-      ...(options.openBudget ? { [AppShellContextKey as symbol]: { openLedgerBudgetSettings: options.openBudget } } : {}),
-      ...(options.openExchange ? { [routerKey as symbol]: { push: options.openExchange } } : {}),
-    } },
+    global: {
+      provide: {
+        ...(options.budgetSaved ? { [AppShellContextKey as symbol]: { notifyLedgerBudgetSaved: options.budgetSaved } } : {}),
+        ...(options.beforeEach ? { [routerKey as symbol]: { beforeEach: options.beforeEach } } : {}),
+      },
+      stubs: {
+        LedgerBudgetManagement: defineComponent({
+          emits: ['saved'],
+          setup(_, { expose, emit }) {
+            expose({ get saving() { return options.budgetSaving?.() ?? false } })
+            return () => h('section', { class: 'budget-manager' }, [
+              h('button', { onClick: () => emit('saved') }, '保存预算测试'),
+            ])
+          },
+        }),
+        LedgerImportWorkspace: defineComponent({
+          setup(_, { expose }) {
+            expose({ canLeave: options.canLeaveExchange ?? (() => true) })
+            return () => h('section', { 'data-testid': 'ledger-import-workspace' })
+          },
+        }),
+      },
+    },
     slots: options.withTags ? {
       tags: () => h(TagManagementPanel, {
         selectedTag: null,
@@ -507,31 +533,55 @@ describe('SettingsModal', () => {
     expect(labels('.settings-subnav [aria-current]')).toEqual(['编辑器'])
   })
 
-  it('routes the Ledger budget entry to the shared app dialog without embedding a second form', async () => {
-    const openBudget = vi.fn()
-    const wrapper = mountSettings({ startOnGeneral: true, openBudget })
+  it('renders the shared budget management directly and publishes saves', async () => {
+    const budgetSaved = vi.fn()
+    let saving = false
+    const wrapper = mountSettings({ startOnGeneral: true, budgetSaved, budgetSaving: () => saving })
     await flushPromises()
     findButton('账本').click()
     await flushPromises()
     expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('预算')
-    expect(document.body.querySelector('.budget-manager')).toBeNull()
-    findButton('预算').click()
+    expect(document.body.querySelector('.budget-manager')).not.toBeNull()
+    findButton('保存预算测试').click()
+    expect(budgetSaved).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    saving = true
+    findButton('导入导出').click()
     await flushPromises()
-    expect(wrapper.emitted('close')).toHaveLength(1)
-    expect(openBudget).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('.budget-manager')).not.toBeNull()
+    saving = false
+    findButton('导入导出').click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="ledger-import-workspace"]')).not.toBeNull()
   })
 
-  it('opens the existing Ledger import workspace from Settings', async () => {
-    const openExchange = vi.fn()
-    const wrapper = mountSettings({ startOnGeneral: true, openExchange })
+  it('keeps the import workspace embedded and guards leaving during an operation', async () => {
+    let canLeave = false
+    let guard: (() => boolean) | undefined
+    const removeGuard = vi.fn()
+    const wrapper = mountSettings({ startOnGeneral: true, canLeaveExchange: () => canLeave,
+      beforeEach: check => { guard = check; return removeGuard } })
     await flushPromises()
     findButton('账本').click()
     await flushPromises()
-    expect(openExchange).not.toHaveBeenCalled()
     findButton('导入导出').click()
     await flushPromises()
+    expect(document.body.querySelector('[data-testid="ledger-import-workspace"]')).not.toBeNull()
+    expect(guard?.()).toBe(false)
+    findButton('交易回收站').click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="ledger-import-workspace"]')).not.toBeNull()
+    const close = document.body.querySelector<HTMLButtonElement>('.settings-header .settings-icon-btn')!
+    close.click()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    canLeave = true
+    expect(guard?.()).toBe(true)
+    close.click()
+    await flushPromises()
     expect(wrapper.emitted('close')).toHaveLength(1)
-    expect(openExchange).toHaveBeenCalledExactlyOnceWith({ name: 'ledger-import' })
+    wrapper.unmount()
+    expect(removeGuard).toHaveBeenCalledOnce()
   })
 
   it('guards category changes before the AI form unmounts and only confirms once', async () => {

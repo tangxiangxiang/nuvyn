@@ -73,6 +73,7 @@ watch(activeScope, (scope) => {
 const settingsRequestTick = ref(0)
 const ledgerBudgetSettingsOpen = ref(false)
 const ledgerBudgetRevision = ref(0)
+function notifyLedgerBudgetSaved(): void { ledgerBudgetRevision.value += 1 }
 
 function openLedgerBudgetSettings(): void {
   if (auth.state.value === 'authenticated' && auth.transitionKind.value === null && route.meta.workspace) {
@@ -84,24 +85,32 @@ watch([() => route.fullPath, () => auth.state.value, () => auth.user.value?.id, 
   ledgerBudgetSettingsOpen.value = false
 }, { flush: 'sync' })
 
-// Consume the former standalone page's one-shot bookmark intent. Regular
-// Home/Settings actions never touch the router or the workspace scroll state.
-watch([initialRouteReady, () => route.fullPath, () => auth.state.value, () => auth.transitionKind.value], async ([ready]) => {
-  if (!ready || route.name !== 'ledger' || route.query.budgetSettings !== '1'
-    || auth.state.value !== 'authenticated' || auth.transitionKind.value !== null) return
-  const owner = auth.user.value?.id
-  const query = { ...route.query }
-  delete query.budgetSettings
-  const target = { name: 'ledger', query, hash: route.hash }
-  const expected = router.resolve(target).fullPath
-  const failure = await router.replace(target)
-  if (!failure && route.fullPath === expected && auth.user.value?.id === owner) openLedgerBudgetSettings()
-}, { immediate: true })
 const noteTabletImageCommand = ref<(() => void) | null>(null)
 const ledgerSettingsOpen = ref(false)
 const diarySettingsOpen = ref(false)
 const boardSettingsOpen = ref(false)
 const homeSettingsOpen = ref(false)
+const ledgerSettingsInitialSection = ref<'ledger-exchange'>()
+// Consume legacy one-shot bookmarks without navigating out of Settings on
+// normal opens. An import bookmark opens the single embedded workspace.
+watch([initialRouteReady, () => route.fullPath, () => auth.state.value, () => auth.transitionKind.value], async ([ready]) => {
+  const importSettings = route.query.importSettings === '1'
+  const budgetSettings = route.query.budgetSettings === '1'
+  if (!ready || route.name !== 'ledger' || (!importSettings && !budgetSettings)
+    || auth.state.value !== 'authenticated' || auth.transitionKind.value !== null) return
+  const owner = auth.user.value?.id
+  const query = { ...route.query }
+  delete query.budgetSettings
+  delete query.importSettings
+  const target = { name: 'ledger', query, hash: route.hash }
+  const expected = router.resolve(target).fullPath
+  const failure = await router.replace(target)
+  if (failure || route.fullPath !== expected || auth.user.value?.id !== owner || auth.transitionKind.value !== null) return
+  if (importSettings) {
+    ledgerSettingsInitialSection.value = 'ledger-exchange'
+    ledgerSettingsOpen.value = true
+  } else openLedgerBudgetSettings()
+}, { immediate: true })
 const ledgerAnalysisExportCommand = ref<(() => Promise<void>) | null>(null)
 const vaultScopeChangeCommand = ref<((scope: 'note' | 'diary') => Promise<boolean>) | null>(null)
 const diaryViewToggleCommand = ref<((mode: 'diary' | 'events' | 'tasks') => void) | null>(null)
@@ -141,7 +150,10 @@ function closeGlobalAi(): void {
 
 function requestSettings(): void {
   settingsRequestTick.value += 1
-  if (route.path === '/ledger' || route.path.startsWith('/ledger/')) ledgerSettingsOpen.value = true
+  if (route.path === '/ledger' || route.path.startsWith('/ledger/')) {
+    if (!ledgerSettingsOpen.value) ledgerSettingsInitialSection.value = undefined
+    ledgerSettingsOpen.value = true
+  }
   else if (route.path === '/diary' || route.path.startsWith('/diary/')) diarySettingsOpen.value = true
   else if (isBoardHomeRoute.value) boardSettingsOpen.value = true
   else if (isHomeRoute.value) homeSettingsOpen.value = true
@@ -149,6 +161,7 @@ function requestSettings(): void {
 
 function closeWorkspaceSettings(): void {
   ledgerSettingsOpen.value = false
+  ledgerSettingsInitialSection.value = undefined
   diarySettingsOpen.value = false
   boardSettingsOpen.value = false
   homeSettingsOpen.value = false
@@ -190,6 +203,7 @@ provide(AppShellContextKey, {
   settingsRequestTick,
   openLedgerBudgetSettings,
   ledgerBudgetRevision,
+  notifyLedgerBudgetSaved,
   globalAiOpen,
   toggleGlobalAi,
   closeGlobalAi,
@@ -721,12 +735,13 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
   <SettingsModal
     v-if="auth.state.value === 'authenticated' && (isLedgerRoute || isDiaryRoute || isBoardHomeRoute || isHomeRoute)"
     :open="isLedgerRoute ? ledgerSettingsOpen : isDiaryRoute ? diarySettingsOpen : isBoardHomeRoute ? boardSettingsOpen : homeSettingsOpen"
+    :initial-section="isLedgerRoute ? ledgerSettingsInitialSection : undefined"
     @close="closeWorkspaceSettings"
     @navigate-reference="navigateToAttachmentReference"
     @locate-integrity-reference="navigateToIntegrityReference"
   />
   <LedgerBudgetSettingsDialog v-if="auth.state.value === 'authenticated'" :open="ledgerBudgetSettingsOpen"
-    @close="ledgerBudgetSettingsOpen = false" @saved="ledgerBudgetRevision += 1" />
+    @close="ledgerBudgetSettingsOpen = false" @saved="notifyLedgerBudgetSaved" />
   <section
     v-if="!showRoutedContent"
     :class="['auth-bootstrap-surface', { 'is-error': bootstrapFailure }]"

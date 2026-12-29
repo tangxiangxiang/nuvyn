@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
 import { NAlert, NButton, NCheckbox, NInput, NTabPane, NTabs } from 'naive-ui'
-import { useAuth } from '../composables/useAuth'
-import LedgerModuleEyebrow from '../components/ledger/LedgerModuleEyebrow.vue'
-import LedgerImportPlanDetails from '../components/ledger/LedgerImportPlanDetails.vue'
-import LedgerImportBackupCreate from '../components/ledger/LedgerImportBackupCreate.vue'
-import { useLedgerImportWorkspace } from '../features/ledger/importWorkspace'
-import { useLedgerStore } from '../features/ledger/ledgerStore'
-import { MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../shared/instanceMigration'
+import { useAuth } from '../../composables/useAuth'
+import { useI18n } from '../../composables/useI18n'
+import LedgerImportPlanDetails from './LedgerImportPlanDetails.vue'
+import LedgerImportBackupCreate from './LedgerImportBackupCreate.vue'
+import { useLedgerImportWorkspace } from '../../features/ledger/importWorkspace'
+import { useLedgerStore } from '../../features/ledger/ledgerStore'
+import { MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../../shared/instanceMigration'
 
+const { t } = useI18n()
 const auth = useAuth(), store = useLedgerStore()
 const ownerId = auth.user.value?.id ?? 0
 const workspace = useLedgerImportWorkspace(ownerId, () => auth.state.value === 'authenticated'
@@ -38,7 +38,10 @@ watch([plan, proof], () => { reviewed.value = false })
 watch(() => auth.transitionKind.value, transition => {
   if (transition) { sessionInterrupted.value = true; ownerPassword.value = ''; packagePassword.value = ''; backupFile.value = undefined; workspace.dispose() }
 }, { flush: 'sync' })
-onBeforeRouteLeave(() => sessionInterrupted.value || (state.value !== 'Applying' && !creatingBackup.value))
+function canLeave(): boolean {
+  return sessionInterrupted.value || (state.value !== 'Applying' && !creatingBackup.value)
+}
+defineExpose({ canLeave })
 async function selectProposal(event: Event) {
   if (creatingBackup.value) return
   const input = event.target as HTMLInputElement
@@ -94,8 +97,10 @@ const stateLabels: Record<string, string> = {
 </script>
 
 <template>
-  <main class="import-page" data-testid="ledger-import-workspace">
-    <header class="workspace-heading"><div><LedgerModuleEyebrow /><h1>Import / Export</h1></div><RouterLink class="back-link" :to="{ name: 'ledger' }">返回总览</RouterLink></header>
+  <section class="settings-section import-page" data-testid="ledger-import-workspace">
+    <header class="settings-section-header">
+      <h3>{{ t('settings.ledger_exchange') }}</h3>
+    </header>
     <NAlert v-if="sessionInterrupted" type="warning" :show-icon="false">会话状态已变化。请重新打开导入工作区，原请求不会自动执行。<NButton size="small" @click="reloadWorkspace">重新打开</NButton></NAlert>
     <template v-else>
     <div class="status-line" role="status" data-testid="ledger-import-state">{{ stateLabels[state] }}</div>
@@ -191,13 +196,11 @@ const stateLabels: Record<string, string> = {
       </NTabPane>
     </NTabs>
     </template>
-  </main>
+  </section>
 </template>
 <style scoped>
-.import-page { max-width: 1120px; margin: 0 auto; padding: 24px 28px 62px; box-sizing: border-box; color: var(--text); min-width: 0; }
-.workspace-heading, .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.workspace-heading h1 { margin: 2px 0; color: var(--text-h); font-weight: 650; font-size: 1.35rem; }
-.back-link { color: var(--text-muted); font-size: .84rem; text-decoration: none; flex: none; }
+.import-page { width: 100%; min-width: 0; color: var(--text); }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .status-line { color: var(--text-muted); font-size: .85rem; padding: 8px 0; }
 .panel { display: grid; gap: 16px; min-width: 0; padding: 6px 0; }
 .exchange-section { display: grid; gap: 10px; justify-items: start; width: 100%; min-width: 0; border-bottom: 1px solid var(--border); padding: 10px 0 18px; }
@@ -206,7 +209,7 @@ p, small { color: var(--text-muted); font-size: .84rem; line-height: 1.6; margin
 .drop { border: 1px dashed var(--border); border-radius: 8px; padding: 14px; width: 100%; min-width: 0; box-sizing: border-box; display: grid; gap: 8px; overflow-wrap: anywhere; color: var(--text-h); }
 input[type=file]::file-selector-button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 10px; cursor: pointer; margin-right: 8px; }
 input[type=file] { width: 100%; max-width: 100%; min-width: 0; color: var(--text-muted); font-size: .82rem; }
-.form-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2,minmax(0,1fr)); gap: 12px; width: 100%; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 12px; width: 100%; }
 .form-grid label { display: grid; gap: 6px; min-width: 0; font-size: .84rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .proof-result { display: grid; gap: 5px; min-width: 0; color: var(--text-muted); font-size: .84rem; overflow-wrap: anywhere; }
 .proof-result strong { color: var(--text-h); }
@@ -217,7 +220,6 @@ details { width: 100%; }
 .history-row { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: .83rem; }
 summary { cursor: pointer; font-size: .84rem; color: var(--text-h); margin-bottom: 8px; }
 @media(max-width:600px) {
-  .import-page { padding: 14px 14px 48px; }
   .form-grid { grid-template-columns: minmax(0,1fr); }
   .fingerprints { grid-template-columns: minmax(0,1fr); gap: 4px; }
   .fingerprints dd { margin-bottom: 6px; }

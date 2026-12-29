@@ -815,7 +815,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 93, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -908,6 +908,11 @@ describe('Instance Migration Phase 1A', () => {
         const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
         try {
           expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
+          // Match the production startup connection. The package is staged
+          // in DELETE mode, but upgrades normally run in WAL mode; repeated
+          // rollback-journal flushes on Windows can dominate this fixture.
+          db.pragma('journal_mode = WAL')
+          db.pragma('foreign_keys = ON')
           applyMigrations(db)
           expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
           if (schemaVersion === 89) {

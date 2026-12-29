@@ -231,6 +231,7 @@ watch(type, (nextType, previousType) => {
 watch(transferKind, () => {
   if (resetting || type.value !== 'transfer') return
   needsTransferFee.value = false
+  excludedFromBudget.value = false
   clearUnavailableSelections()
   if (transferKind.value === 'general') {
     transferFeeAmount.value = ''
@@ -483,6 +484,7 @@ async function submit(): Promise<void> {
         : {
             type: 'transfer' as const,
             transferKind: transferKind.value,
+            ...(transferKind.value === 'repayment' && parsed.feeMinor > 0 && excludedFromBudget.value ? { interestExcludedFromBudget: true } : {}),
             amountMinor: parsed.amountMinor,
             ...(parsed.feeMinor !== 0 ? {
               feeMinor: parsed.feeMinor,

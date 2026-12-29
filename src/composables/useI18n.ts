@@ -201,6 +201,7 @@ const STRINGS: Strings = {
   'home.activity_previous_year': { zh: '上一年', en: 'Previous year' },
   'home.activity_next_year': { zh: '下一年', en: 'Next year' },
   'home.budget_daily': { zh: '日均可支出', en: 'Daily allowance' },
+  'home.budget_range_end_exclusive': { zh: '结束日期为下一周期起始日（不含当天）', en: 'The end date starts the next cycle (exclusive)' },
   'home.budget_days': { zh: '{count}天', en: '{count} days left' },
   'home.budget_unset': { zh: '本周期未设置预算', en: 'No budget set for this period' },
   'home.expenses': { zh: '支出构成', en: 'Expenses' },

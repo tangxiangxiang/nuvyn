@@ -10,6 +10,7 @@ import { ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
 import LedgerBudgetSummary from './LedgerBudgetSummary.vue'
 
+defineProps<{ settingsHosted?: boolean }>()
 const emit = defineEmits<{ saved: []; navigate: [] }>()
 const id = useId()
 const { t } = useI18n()
@@ -197,6 +198,7 @@ onBeforeUnmount(() => { disposed = true; active?.abort(); previewRequest?.abort(
           </div>
           <div class="budget-controls">
             <NSelect v-model:value="startDay" size="small" :options="dayOptions" :virtual-scroll="false" :disabled="busy"
+              :to="settingsHosted ? '.settings-backdrop' : undefined"
               :aria-label="t('ledger.budget.start_day')" />
             <NButton size="small" attr-type="submit" type="primary" :loading="previewLoading"
               :disabled="busy || !dayDirty || !preview || !!preview.conflicts.length">

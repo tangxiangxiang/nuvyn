@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/auth'
-import { ensureLedgerDashboardFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
+import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
 import { formatLedgerMoney } from '../src/features/ledger/money'
 import type { LedgerBudget, LedgerBudgetExpenseOverview } from '../shared/ledgerBudget'
 
@@ -83,6 +83,100 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
       const restoredExpenses = page.getByRole('dialog', { name: '周期支出明细' })
       await expect(restoredExpenses.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(after.spentMinor, after.currency))
       await expect(restoredExpenses.getByRole('link', { name: /购买手机/ })).toBeVisible()
+    } finally {
+      if (id) {
+        const url = '/api/ledger/transactions/' + id
+        const current = await (await request.get(url)).json()
+        expect((await request.delete(url, { data: { expectedVersion: current.version } })).ok()).toBe(true)
+      }
+      await setBudget(original.currentDefaultMinor)
+    }
+  })
+}
+
+for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] as const) {
+  test('repayment interest budget exclusion preserves actual spending at ' + width, async ({ page, request }, info) => {
+    await ensureLedgerDashboardFixtures(request)
+    const { currency } = await ensurePeriodNavigationFixtures(request)
+    const suffix = crypto.randomUUID().slice(0, 6)
+    const account = async (name: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') => {
+      const response = await request.post('/api/ledger/accounts', {
+        data: { name: name + suffix, type, nature, currency, openingDate: '2026-01-01', openingBalanceMinor: 500000, note: '' },
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+      })
+      expect(response.status(), await response.text()).toBe(201)
+      return await response.json() as { id: string; name: string }
+    }
+    const from = await account('利息排除工资卡-', 'bank', 'asset')
+    const to = await account('利息排除贷款-', 'loan', 'liability')
+    const api = '/api/ledger/budgets'
+    const original = await (await request.get(api)).json() as LedgerBudget
+    const setBudget = async (amountMinor: number | null) => {
+      const response = await request.put(api, { data: { kind: 'default', amountMinor } })
+      expect(response.ok()).toBe(true)
+      return await response.json() as LedgerBudget
+    }
+    const initial = await setBudget(300000)
+    let id = ''
+    try {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'system'))
+      await page.emulateMedia({ colorScheme: theme })
+      await page.goto('/ledger')
+      await page.getByTestId('ledger-record-button').click()
+      const sheet = page.getByTestId('ledger-transaction-sheet')
+      await sheet.locator('[data-ledger-tab="transfer"]').click()
+      await selectOptionContaining(page, '转账类型', '还款')
+      await selectOptionContaining(page, '转出账户', from.name)
+      await selectOptionContaining(page, '转入账户', to.name)
+      const option = sheet.getByRole('checkbox')
+      await expect(option).toBeDisabled()
+      await sheet.locator('#ledger-transaction-amount').fill('100')
+      await sheet.locator('#ledger-transaction-fee-amount').fill('-1')
+      await expect(option).toBeDisabled()
+      await sheet.locator('#ledger-transaction-fee-amount').fill('20')
+      await expect(option).toBeEnabled()
+      await expect(option).not.toBeChecked()
+      await sheet.getByText('利息排除预算', { exact: true }).click()
+      await expect(option).toBeChecked()
+      await sheet.locator('#ledger-transaction-payee').fill('利息排除-' + suffix)
+      const alignment = await sheet.evaluate(el => {
+        const note = el.querySelector('.note-field .n-form-item-label__text')!
+        const payee = el.querySelector('input[name=payee]')!.closest('.ledger-form-field')!.querySelector('.n-form-item-label__text')!
+        const offset = (child: Element, parent: Element) => {
+          const range = document.createRange()
+          range.selectNodeContents(child)
+          return range.getBoundingClientRect().y - parent.getBoundingClientRect().y
+        }
+        return offset(note.firstElementChild!, note) - offset(payee, payee)
+      })
+      expect(Math.abs(alignment)).toBeLessThanOrEqual(0.1)
+      await page.screenshot({ path: info.outputPath('repayment-form.png'), animations: 'disabled' })
+      const saved = page.waitForResponse(r => r.url().endsWith('/api/ledger/transactions') && r.request().method() === 'POST')
+      await sheet.getByRole('button', { name: '保存', exact: true }).click()
+      const record = await (await saved).json()
+      id = record.id
+      expect(record).toMatchObject({ interestExcludedFromBudget: true, amountMinor: 10000 })
+      const before = await getAccounts(request)
+      expect(await (await request.get(api)).json()).toMatchObject({ spentMinor: initial.spentMinor,
+        excludedMinor: (initial.excludedMinor ?? 0) + 2000, actualExpenseMinor: (initial.actualExpenseMinor ?? initial.spentMinor) + 2000 })
+      await expect(sheet).toHaveCount(0)
+      const query = new URLSearchParams({ type: 'budget-excluded', from: initial.cycle.start,
+        to: initial.cycle.end, search: '利息排除-' + suffix })
+      await page.goto('/ledger/transactions?' + query)
+      const row = page.getByTestId('ledger-transaction-row-' + id)
+      await expect(row).toContainText('利息排除-' + suffix)
+      await row.click()
+      const detail = page.getByTestId('ledger-transaction-detail-sheet')
+      await expect(detail).toContainText('利息已排除预算')
+      await detail.getByRole('button', { name: '编辑交易' }).click()
+      await expect(detail.getByRole('checkbox')).toBeChecked()
+      await detail.getByText('利息排除预算', { exact: true }).click()
+      await detail.getByRole('button', { name: '保存', exact: true }).click()
+      await expect(detail.getByRole('button', { name: '编辑交易' })).toBeVisible()
+      await expect(detail).not.toContainText('利息已排除预算')
+      expect(await (await request.get(api)).json()).toMatchObject({ spentMinor: initial.spentMinor + 2000 })
+      expect(await getAccounts(request)).toEqual(before)
     } finally {
       if (id) {
         const url = '/api/ledger/transactions/' + id

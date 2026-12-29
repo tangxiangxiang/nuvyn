@@ -393,6 +393,9 @@ async function remove(): Promise<void> {
             <div v-if="transaction.type === 'expense' && transaction.excludedFromBudget" class="ledger-detail-row">
               <span>预算</span><strong>已排除预算</strong>
             </div>
+            <div v-if="transaction.type === 'transfer' && transaction.interestExcludedFromBudget" class="ledger-detail-row">
+              <span>预算</span><strong>利息已排除预算</strong>
+            </div>
             <div class="ledger-detail-row"><span>备注</span><strong class="ledger-detail-note">{{ transaction.note || '未填写' }}</strong></div>
           </div>
 
