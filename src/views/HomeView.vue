@@ -329,6 +329,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
 
 <style scoped>
 .home-page {
+  --home-overview-row-size: 32px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--home-panel-gap);
@@ -343,7 +344,6 @@ function openUpcoming(item: HomeUpcomingItem): void {
   justify-content: space-between;
   gap: 12px;
 }
-.home-overview { --home-overview-row-size: 32px; }
 .home-overview-list { margin: 0; padding: 0; list-style: none; }
 .home-overview-row {
   display: flex;
@@ -401,12 +401,13 @@ function openUpcoming(item: HomeUpcomingItem): void {
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 @media (min-width: 2px) and (max-width: 600px) {
   .home-page {
-    padding: 12px 14px 16px;
+    --home-panel-gap: 10px;
+    padding: 10px 14px max(10px, env(safe-area-inset-bottom, 0px));
     block-size: calc(100dvh - var(--navbar-h, 36px) - 1px);
     min-block-size: min-content;
-    grid-template-rows: minmax(184px, .85fr) auto minmax(250px, 1fr);
+    /* Five full rows + four dividers + panel padding, border and heading. */
+    grid-template-rows: minmax(calc(5 * var(--home-overview-row-size) + 66px), .9fr) auto minmax(262px, 1fr);
   }
-  .home-overview { --home-overview-row-size: 36px; }
   section[aria-labelledby="home-upcoming-title"] {
     display: flex;
     flex-direction: column;
@@ -423,6 +424,6 @@ function openUpcoming(item: HomeUpcomingItem): void {
     column-gap: 8px;
   }
   .home-upcoming-scroll > li + li { border-top: 1px solid var(--border); }
-  .home-overview-row { font-size: .875rem; }
+  .home-overview-row { font-size: .875rem; padding-block: 3px; }
 }
 </style>

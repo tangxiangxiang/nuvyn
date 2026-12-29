@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
 .expenses-actions { display: flex; align-items: center; gap: 4px; }
 @media (min-width: 2px) and (max-width: 600px) {
   .budget-panel { grid-template-rows: auto auto; }
-  .budget-body { min-height: 130px; }
+  .budget-body { min-height: 124px; }
   .budget-actions { gap: 6px; font-size: .72rem; }
   .expenses-panel { min-block-size: 0; --home-composition-row-size: clamp(40px, 5.2dvh, 48px); }
   .composition-scroll { overflow-y: auto; padding: 0; overscroll-behavior-y: contain; }

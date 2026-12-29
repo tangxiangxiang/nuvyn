@@ -83,7 +83,7 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
   .ring-label strong { font-size: 1.0625rem; }
   .ring-label strong.is-long { font-size: .9rem; }
   .ring-label strong.is-wide { font-size: .76rem; }
-  .home-budget-details dl > div { padding: 6px 0; }
+  .home-budget-details dl > div { padding: 5px 0; }
 }
 @media (min-width: 2px) and (max-width: 360px) {
   .home-budget-body { gap: 12px; }
