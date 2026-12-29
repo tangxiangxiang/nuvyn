@@ -1550,25 +1550,42 @@ describe('encrypted Diary attachment integrity findings', () => {
     },
   )
 
-  it('verifies a declared missing Diary attachment but blocks missing files with invalid metadata', async () => {
+  describe('with an explicitly approved missing encrypted Diary attachment', () => {
+    const roots: string[] = []
+    let f: Awaited<ReturnType<typeof fixture>>
+    let manifest: Awaited<ReturnType<typeof exportPackage>>
+
+    // Export already authenticates its output. As with partial Note packages,
+    // prepare the real archive once and independently verify it in the test.
+    beforeAll(async () => {
+      f = await fixture(roots)
+      const { diaryAttachment: id } = await populate(f, 'protected')
+      await rm(path.join(f.source.data, 'diary-attachments', id))
+      const db = new Database(f.filename)
+      let missingId: string
+      try {
+        const report = await scanDataIntegrity({ db, ...f.source })
+        const eligibility = migrationEligibility(report)
+        expect(eligibility).toMatchObject({ completeExportAvailable: false, partialExportAvailable: true })
+        expect(eligibility.allowedMissing).toEqual([
+          expect.objectContaining({ domain: 'diary', code: 'diary-attachment-missing', resource: `attachment/${id}` }),
+        ])
+        missingId = eligibility.allowedMissing[0]!.id
+      } finally { db.close() }
+      manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [missingId] })
+      expect(manifest).toMatchObject({ completeness: 'partial' })
+    })
+    afterAll(async () => removeFixtures(roots))
+
+    it('independently verifies the declared missing Diary attachment', async () => {
+      expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+    })
+  })
+
+  it('blocks missing Diary attachments with invalid metadata', async () => {
     const f = await fixture()
     const { diaryAttachment: id } = await populate(f, 'protected')
     await rm(path.join(f.source.data, 'diary-attachments', id))
-    const db = new Database(f.filename)
-    let missingId: string
-    try {
-      const report = await scanDataIntegrity({ db, ...f.source })
-      const eligibility = migrationEligibility(report)
-      expect(eligibility).toMatchObject({ completeExportAvailable: false, partialExportAvailable: true })
-      expect(eligibility.allowedMissing).toEqual([
-        expect.objectContaining({ domain: 'diary', code: 'diary-attachment-missing', resource: `attachment/${id}` }),
-      ])
-      missingId = eligibility.allowedMissing[0]!.id
-    } finally { db.close() }
-    const manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [missingId] })
-    expect(manifest).toMatchObject({ completeness: 'partial' })
-    expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
-
     const sourceDb = new Database(f.filename)
     try {
       sourceDb.prepare('UPDATE diary_day_attachments SET encrypted_metadata = ? WHERE id = ?')

@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { URL } from 'node:url'
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import { NInput, NSelect } from 'naive-ui'
 import Plan from '../LedgerImportPlanDetails.vue'
 import { useI18n } from '../../../composables/useI18n'
-import rawPlan from '../../../../docs/architecture/examples/ledger-import-preview-v1.json'
-import rawSnapshot from '../../../../docs/architecture/examples/ledger-exchange-v1.json'
 import type { LedgerImportPlan } from '../../../../shared/ledgerImport'
 import type { LedgerExchangeSnapshot } from '../../../../shared/ledgerExchange'
 
-const snapshot = rawSnapshot as unknown as LedgerExchangeSnapshot
-const base = rawPlan as unknown as LedgerImportPlan
+// The published examples are test inputs, not production build dependencies.
+// Read them at test runtime, like the server's exchange contract tests.
+const example = (name: string) => JSON.parse(readFileSync(new URL('../../../../docs/architecture/examples/' + name, import.meta.url), 'utf8'))
+const snapshot: LedgerExchangeSnapshot = example('ledger-exchange-v1.json')
+const base: LedgerImportPlan = example('ledger-import-preview-v1.json')
 const account = snapshot.state.accounts[0]!
 const category = snapshot.state.categories[0]!
 const plan: LedgerImportPlan = { ...base, noOps: [

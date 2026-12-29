@@ -105,7 +105,10 @@ test('Home shows the composition before fetching any transactions, and opens the
   await expect(dialog).toBeVisible()
   await expect(tooltip).toBeHidden()
   await expect(dialog.locator('time').nth(0)).toHaveAttribute('datetime', cycle.start)
-  await expect(dialog.locator('time').nth(1)).toHaveAttribute('datetime', cycle.end)
+  // The API keeps an inclusive query end; the displayed interval excludes the following day.
+  const exclusiveEnd = Temporal.PlainDate.from(cycle.end).add({ days: 1 }).toString()
+  await expect(dialog.locator('time').nth(1)).toHaveAttribute('datetime', exclusiveEnd)
+  await expect(dialog.locator('time').nth(1)).toHaveText(exclusiveEnd.replaceAll('-', '.'))
   await expect(dialog.getByText('构成验收 其他 12', { exact: true })).toBeVisible()
   const detail = await all[0].json()
   await expect(dialog.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
