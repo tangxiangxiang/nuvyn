@@ -29,10 +29,8 @@ POSES = [
     ("yarn-tangled", 294, 453, False, (123, 384)),
     ("yarn-carry", 246, 421, False, (366, 282)),
     ("sleep", 275, 391, True, (112, 332)),
-    ("peek", 258, 382, False, None),
-    ("writing", 275, 454, True, None),
-    ("planning", 286, 445, True, None),
-    ("computing", 260, 441, True, (389, 381)),
+    None,  # The original peek includes a ledge.
+    None, None, None,  # Skip the three desk scenes without shifting source coordinates.
     ("begging", 272, 451, False, None),
     ("stretch", 291, 451, True, None),
 ]
@@ -75,12 +73,15 @@ def assets(source, output):
     src = Image.open(source).convert("RGBA")
     assert src.size == (2048, 2048) and src.getchannel("A").getextrema() == (0, 255)
     output.mkdir(parents=True, exist_ok=True)
-    # 16 original frames plus 2 traced recovery variants. One 2× atlas (one
+    # 13 original frames plus 2 traced recovery variants. One 2× atlas (one
     # browser request/decode), with individually addressed fixed-size slots.
-    atlas = Image.new("RGBA", (WIDTH * COLS * 2, HEIGHT * 5 * 2))
+    atlas = Image.new("RGBA", (WIDTH * COLS * 2, HEIGHT * 4 * 2))
     manifest = {}
     images = []
-    for i, (name, x, y, flip, yarn) in enumerate(POSES):
+    for i, pose in enumerate(POSES):
+        if pose is None:
+            continue
+        name, x, y, flip, yarn = pose
         col, row = i % COLS, i // COLS
         tile = clean(src.crop((col * 512, row * 512, (col+1)*512, (row+1)*512)))
         sprite = frame(tile, x, y, flip)
@@ -93,8 +94,8 @@ def assets(source, output):
         if name in ("walk", "run"):
             alt = frame(stride(tile, name), x, y, flip)
             slot = 0 if name == "walk" else 1
-            atlas.alpha_composite(alt, (slot * WIDTH * 2, HEIGHT * 2 * 4))
-            manifest[name + "-alt"] = {"column": slot, "row": 4, "yarn": None}
+            atlas.alpha_composite(alt, (slot * WIDTH * 2, HEIGHT * 2 * 3))
+            manifest[name + "-alt"] = {"column": slot, "row": 3, "yarn": None}
         if name == "yarn-tap":
             # This sheet has an unattached foreground ball in the tap tile.
             ball = tile.crop((347, 322, 451, 431))
