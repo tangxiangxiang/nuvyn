@@ -272,7 +272,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
         </header>
         <span v-if="diaryUnlocked && upcomingMoreFailed" class="sr-only" role="alert">{{ t('home.upcoming_more_failed') }}</span>
         <ul v-if="diaryUnlocked && upcoming.length" id="home-upcoming-list" ref="upcomingScroll"
-          class="home-overview-list home-upcoming-scroll" :tabindex="upcoming.length > 5 ? 0 : undefined"
+          class="home-overview-list home-upcoming-scroll" :tabindex="phoneHome || upcoming.length > 5 ? 0 : undefined"
           :aria-busy="upcomingPaging" aria-labelledby="home-upcoming-title">
           <li v-for="item in upcoming" :key="`${item.kind}:${item.id}:${item.occurrenceDate ?? ''}`">
             <button class="home-overview-row" type="button" @click="openUpcoming(item)">
@@ -402,12 +402,21 @@ function openUpcoming(item: HomeUpcomingItem): void {
 @media (min-width: 2px) and (max-width: 600px) {
   .home-page {
     padding: 12px 14px 16px;
-    min-block-size: calc(100dvh - var(--navbar-h, 36px) - 1px);
-    grid-template-rows: minmax(auto, 1fr) auto minmax(auto, 1fr);
+    block-size: calc(100dvh - var(--navbar-h, 36px) - 1px);
+    min-block-size: min-content;
+    grid-template-rows: minmax(184px, .85fr) auto minmax(250px, 1fr);
   }
   .home-overview { --home-overview-row-size: 36px; }
-  [aria-labelledby="home-upcoming-title"] { min-block-size: 250px; }
+  section[aria-labelledby="home-upcoming-title"] {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+  section[aria-labelledby="home-upcoming-title"] > .home-panel-heading { flex: none; }
+  section[aria-labelledby="home-upcoming-title"] > .n-button { align-self: start; }
   .home-upcoming-scroll {
+    min-block-size: 0;
+    align-content: start;
     max-block-size: calc(5 * var(--home-overview-row-size) + 4px);
     overflow-y: auto;
     padding-inline: 0;

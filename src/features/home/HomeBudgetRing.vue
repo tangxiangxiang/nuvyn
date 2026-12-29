@@ -37,7 +37,7 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
     <div class="home-budget-details">
       <dl>
         <div><dt>{{ t('ledger.budget.amount') }}</dt><dd>{{ money(budget.budgetMinor) }}</dd></div>
-        <div><dt>{{ t(budget.excludedMinor ? 'ledger.budget.included' : 'ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
+        <div><dt>{{ t('ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
         <div>
           <dt>{{ t('ledger.budget.remaining') }}<span v-if="over" class="budget-warning">{{ t('ledger.budget.over') }}</span></dt>
           <dd class="budget-remaining">{{ budget.budgetMinor !== null && budget.remainingMinor === null ? t('ledger.budget.overflow') : money(budget.remainingMinor) }}</dd>

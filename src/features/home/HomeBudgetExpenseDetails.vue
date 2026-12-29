@@ -146,7 +146,7 @@ function amount(minor: number, currency: string): string {
           </h3>
           <ul>
             <li v-for="row in group.rows" :key="row.id" :data-expense-id="row.id">
-              <RouterLink class="expense-row" :to="{ name: 'ledger-transactions', query: { ...criteria, type: row.excludedFromBudget ? 'budget-excluded' : 'budget-expense', transactionId: row.id } }">
+              <RouterLink class="expense-row" :to="{ name: 'ledger-transactions', query: { ...criteria, type: 'budget-expense', transactionId: row.id } }">
                 <span class="expense-icon" aria-hidden="true">
                   <LedgerAccountIcon v-if="row.icon" :icon="row.icon" :size="20" />
                   <NIcon v-else :component="Tag" :size="20" />

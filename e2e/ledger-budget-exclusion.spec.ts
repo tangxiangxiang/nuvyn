@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/auth'
 import { ensureLedgerDashboardFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
 import { formatLedgerMoney } from '../src/features/ledger/money'
-import type { LedgerBudget } from '../shared/ledgerBudget'
+import type { LedgerBudget, LedgerBudgetExpenseOverview } from '../shared/ledgerBudget'
 
 test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
 
@@ -17,6 +17,7 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
       return await response.json() as LedgerBudget
     }
     const initial = await setBudget(300000)
+    const initialOverview = await (await request.get(api + '/current/overview')).json() as LedgerBudgetExpenseOverview
     const budget = async () => await (await request.get(api)).json() as LedgerBudget
     let id = ''
     try {
@@ -51,10 +52,12 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
         excludedMinor: (initial.excludedMinor ?? 0) + 400000 })
       await page.goto('/')
       await expect(page.locator('.budget-remaining')).toHaveText(formatLedgerMoney(initial.remainingMinor!, initial.currency))
+      const excludedOverview = await (await request.get(api + '/current/overview')).json() as LedgerBudgetExpenseOverview
+      expect(excludedOverview.categories).toEqual(initialOverview.categories)
       await page.getByRole('button', { name: '周期支出明细' }).click()
-      await page.getByRole('link', { name: /购买手机/ }).first().click()
-      await expect(page).toHaveURL(/type=budget-excluded/)
-      await expect(page.getByTestId('ledger-transaction-detail-sheet')).toContainText('已排除预算')
+      const expenses = page.getByRole('dialog', { name: '周期支出明细' })
+      await expect(expenses.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(initial.spentMinor, initial.currency))
+      await expect(expenses.getByRole('link', { name: /购买手机/ })).toHaveCount(0)
       await page.goto('/ledger/budget')
       const modal = page.getByRole('dialog', { name: '预算设置' })
       await expect(modal).toContainText('实际总支出')
@@ -76,6 +79,10 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
       expect(after.spentMinor).toBe(initial.spentMinor + 400000)
       await page.goto('/')
       await expect(page.locator('.budget-remaining')).toHaveText(formatLedgerMoney(after.remainingMinor!, after.currency))
+      await page.getByRole('button', { name: '周期支出明细' }).click()
+      const restoredExpenses = page.getByRole('dialog', { name: '周期支出明细' })
+      await expect(restoredExpenses.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(after.spentMinor, after.currency))
+      await expect(restoredExpenses.getByRole('link', { name: /购买手机/ })).toBeVisible()
     } finally {
       if (id) {
         const url = '/api/ledger/transactions/' + id
@@ -83,6 +90,75 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
         expect((await request.delete(url, { data: { expectedVersion: current.version } })).ok()).toBe(true)
       }
       await setBudget(original.currentDefaultMinor)
+    }
+  })
+}
+
+for (const [width, height, theme] of [
+  [1920, 908, 'light'],
+  [1024, 800, 'light'],
+  [430, 932, 'dark'],
+] as const) {
+  test('budget history link keeps four standard toolbar filters at ' + width, async ({ page, request }, info) => {
+    await ensureLedgerDashboardFixtures(request)
+    const account = (await getAccounts(request)).find(row => row.archivedAt === null)!
+    const categoriesResponse = await request.get('/api/ledger/categories?kind=expense&includeArchived=true')
+    expect(categoriesResponse.ok()).toBe(true)
+    const category = (await categoriesResponse.json() as Array<{ id: string; archivedAt: number | null }>).find(row => row.archivedAt === null)!
+    const occurredAt = Date.now()
+    const created = await request.post('/api/ledger/transactions', {
+      data: {
+        type: 'expense', accountId: account.id, categoryId: category.id,
+        amountMinor: 739900, occurredAt, payee: '预算布局验收', note: '', excludedFromBudget: true,
+      },
+      headers: { 'Idempotency-Key': `budget-layout-${width}-${occurredAt}` },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const record = await created.json() as { id: string; version: number }
+    try {
+      const budget = await (await request.get('/api/ledger/budgets')).json() as LedgerBudget
+      await page.setViewportSize({ width, height })
+      await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'system'))
+      await page.emulateMedia({ colorScheme: theme })
+      const query = new URLSearchParams({ type: 'budget-excluded', from: budget.cycle.start, to: budget.cycle.end })
+      const historyResponse = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return response.request().method() === 'GET' && url.pathname === '/api/ledger/transactions'
+          && url.searchParams.get('type') === 'budget-excluded' && response.ok()
+      })
+      await page.goto('/ledger/transactions?' + query)
+      await historyResponse
+      const switcher = page.getByTestId('ledger-filter-type-switch')
+      await expect(switcher.getByRole('tab')).toHaveText(['全部', '收入', '支出', '转账'])
+      await expect(switcher.locator('[aria-selected="true"]')).toHaveCount(0)
+      await expect(page.locator('.ledger-history-summary')).toBeVisible()
+      const row = page.getByTestId('ledger-transaction-row-' + record.id)
+      await expect(row).toContainText('预算布局验收')
+      const toolbar = await page.locator('.ledger-history-tools').boundingBox()
+      const recordBounds = await row.boundingBox()
+      expect(recordBounds!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height - 1)
+
+      const layout = await switcher.evaluate(el => {
+        const outer = el.getBoundingClientRect()
+        const toolbar = el.closest('.ledger-history-tools')!.getBoundingClientRect()
+        const tabs = [...el.querySelectorAll('[role="tab"]')].map(tab => tab.getBoundingClientRect())
+        const controls = [...el.closest('.ledger-history-tools')!.children].map(control => control.getBoundingClientRect())
+        return {
+          columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+          clipped: tabs.some(tab => tab.top < outer.top - 1 || tab.bottom > outer.bottom + 1 ||
+            tab.left < outer.left - 1 || tab.right > outer.right + 1 || tab.bottom > toolbar.bottom + 1),
+          overlap: controls.some((a, index) => controls.slice(index + 1).some(b =>
+            a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1)),
+        }
+      })
+      expect(layout).toEqual({ columns: 4, clipped: false, overlap: false })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+      await page.screenshot({ path: info.outputPath('budget-history.png'), animations: 'disabled' })
+      await switcher.getByRole('tab', { name: '支出', exact: true }).click()
+      await expect(switcher.getByRole('tab', { name: '支出', exact: true })).toHaveAttribute('aria-selected', 'true')
+    } finally {
+      const deleted = await request.delete('/api/ledger/transactions/' + record.id, { data: { expectedVersion: record.version } })
+      expect(deleted.ok(), await deleted.text()).toBe(true)
     }
   })
 }

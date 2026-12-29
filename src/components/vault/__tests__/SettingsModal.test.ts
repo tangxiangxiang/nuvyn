@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { h, nextTick } from 'vue'
+import { routerKey } from 'vue-router'
 import { NCheckbox, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useI18n } from '../../../composables/useI18n'
@@ -178,10 +179,13 @@ const migration = {
 
 const wrappers: VueWrapper[] = []
 
-function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean; openBudget?: () => void } = {}) {
+function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean; openBudget?: () => void; openExchange?: (location: { name: string }) => unknown } = {}) {
   const wrapper = mount(SettingsModal, {
     props: { open: true },
-    global: options.openBudget ? { provide: { [AppShellContextKey as symbol]: { openLedgerBudgetSettings: options.openBudget } } } : undefined,
+    global: { provide: {
+      ...(options.openBudget ? { [AppShellContextKey as symbol]: { openLedgerBudgetSettings: options.openBudget } } : {}),
+      ...(options.openExchange ? { [routerKey as symbol]: { push: options.openExchange } } : {}),
+    } },
     slots: options.withTags ? {
       tags: () => h(TagManagementPanel, {
         selectedTag: null,
@@ -472,7 +476,7 @@ describe('SettingsModal', () => {
     for (const [category, pages] of [
       ['快捷键', []],
       ['日程', []],
-      ['账本', ['预算', '交易分类', '账户图标', '交易回收站']],
+      ['账本', ['预算', '交易分类', '账户图标', '交易回收站', '导入导出']],
       ['附件管理', []],
       ['数据与维护', ['文档元数据', '数据完整性', '实例迁移', '实例重置']],
       ['笔记', ['编辑器', '标签']],
@@ -515,6 +519,19 @@ describe('SettingsModal', () => {
     await flushPromises()
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(openBudget).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the existing Ledger import workspace from Settings', async () => {
+    const openExchange = vi.fn()
+    const wrapper = mountSettings({ startOnGeneral: true, openExchange })
+    await flushPromises()
+    findButton('账本').click()
+    await flushPromises()
+    expect(openExchange).not.toHaveBeenCalled()
+    findButton('导入导出').click()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(openExchange).toHaveBeenCalledExactlyOnceWith({ name: 'ledger-import' })
   })
 
   it('guards category changes before the AI form unmounts and only confirms once', async () => {

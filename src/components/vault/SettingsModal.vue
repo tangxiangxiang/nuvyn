@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { Book, FileText, Home2, Keyboard, LayoutGrid, Palette, Paperclip, Robot, Settings, Wallet, X } from '@vicons/tabler'
-import { routeLocationKey } from 'vue-router'
+import { routeLocationKey, routerKey } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { getVaultIdentityState } from '../../lib/vault-identity'
 import { captureAuthSessionGeneration } from '../../lib/auth-session'
@@ -66,6 +66,7 @@ const { t } = useI18n()
 const vaultContext = useOptionalVaultContext()
 const shell = inject(AppShellContextKey, null)
 const route = inject(routeLocationKey, null)
+const router = inject(routerKey, null)
 const auth = useAuth()
 const { vaultId } = getVaultIdentityState()
 const integrityOpen = ref(false)
@@ -146,6 +147,7 @@ const CATEGORIES = {
     { id: 'ledger-categories', label: 'settings.ledger_categories' },
     { id: 'ledger-account-icons', label: 'settings.ledger_account_icons' },
     { id: 'ledger-transaction-recycle-bin', label: 'settings.ledger_transaction_recycle_bin' },
+    { id: 'ledger-exchange', label: 'settings.ledger_exchange' },
   ] },
   board: { label: 'board.title', icon: LayoutGrid, sections: [
     { id: 'board-recycle-bin', label: 'board.trash_title' },
@@ -306,6 +308,24 @@ async function navigate(category: CategoryId, section: SectionId, imagePath = ''
       void nextTick(async () => {
         await nextTick()
         if (auth.user.value?.id === owner && route?.fullPath === workspace) shell.openLedgerBudgetSettings?.()
+      })
+    })
+    return
+  }
+  if (section === 'ledger-exchange') {
+    await leaveSection(() => {
+      if (!router || auth.state.value !== 'authenticated' || auth.transitionKind.value !== null) return
+      const session = captureAuthSessionGeneration()
+      const owner = auth.user.value?.id
+      const workspace = route?.fullPath
+      emit('close')
+      // Release the Settings focus trap before navigating to the existing workspace.
+      void nextTick(async () => {
+        await nextTick()
+        if (session === captureAuthSessionGeneration() && auth.state.value === 'authenticated'
+          && auth.transitionKind.value === null && auth.user.value?.id === owner && route?.fullPath === workspace) {
+          await router.push({ name: 'ledger-import' })
+        }
       })
     })
     return

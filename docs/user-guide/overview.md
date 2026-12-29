@@ -17,7 +17,7 @@ These are specialized entry points in one Personal OS, not four unrelated apps. 
 
 ## Home
 
-Home is the default entry on desktop and phones. The mobile Home focuses on upcoming Diary items, budget and expense composition, with the existing workspace picker. Projects, Activity, Recent and the cat remain desktop features.
+Home is the default entry on desktop and phones. The mobile Home focuses on upcoming Diary items, budget and expense composition, with the existing workspace picker. Tap the Nuvyn logo to return to Home; the picker lists the four workspaces only. Projects, Activity, Recent and the cat remain desktop features.
 
 ## Projects
 

@@ -54,11 +54,11 @@ export type LedgerBudgetExpense = {
   icon?: LedgerAccountIcon
   /** Positive = spend; negative = a discount/credit against spend. */
   expenseMinor: number
-  excludedFromBudget?: boolean
 }
 
 export type LedgerBudgetExpenseCategory = { categoryId: string; name: string; amountMinor: number; icon?: LedgerAccountIcon }
 
+/** Current cycle contributions counted toward the budget (excluding discretionary exclusions). */
 export type LedgerBudgetExpenseOverview = {
   budget: LedgerBudget
   categories: LedgerBudgetExpenseCategory[]

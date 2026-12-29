@@ -112,22 +112,25 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
       timezone = zone
       const categories = new Map(repository.listCategories({ includeArchived: true }).map(category => [category.id, category]))
       const projected = projectLedgerBudgetExpenseSources(repository, ledgerBudgetExpenseRange(cycle.start, cycle.end, zone), {
-        omitRows: summary, categoryId,
+        // Home's composition and details explain the budget's spent amount,
+        // not the separate actual-expense total. Scope the same projection
+        // before category totals, folding and pagination.
+        omitRows: summary, categoryId, scope: 'budget-expense',
         visitContribution(row) {
           const category = categories.get(row.categoryId)
           if (!category) throw new Error('Budget expense references an unavailable category.')
-          // Hash signed contributors before grouping or filtering. Overview
+          // Hash in-budget signed contributors before grouping or category filtering. Overview
           // and every detail filter recognize the same authoritative snapshot.
-          hash.update(JSON.stringify([row.id, row.occurredAt, row.categoryId, row.payee, row.expenseMinor, row.excludedFromBudget, category.name, category.icon]) + '\n')
+          hash.update(JSON.stringify([row.id, row.occurredAt, row.categoryId, row.payee, row.expenseMinor, category.name, category.icon]) + '\n')
           if (!summary) return
           const existing = totals.get(category.id)
           if (existing) existing.amountMinor = checkedAddMinor(existing.amountMinor, row.expenseMinor)
           else totals.set(category.id, { categoryId: category.id, name: category.name, amountMinor: row.expenseMinor, icon: category.icon })
         },
       })
-      expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor, excludedFromBudget }) => {
+      expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor }) => {
         const category = categories.get(categoryId)!
-        return { id, title: payee || category.name, category: category.name, icon: category.icon, occurredAt, expenseMinor, excludedFromBudget }
+        return { id, title: payee || category.name, category: category.name, icon: category.icon, occurredAt, expenseMinor }
       })
       return projected
     })

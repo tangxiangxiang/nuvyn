@@ -5,7 +5,6 @@ import { NButton, NDropdown, NIcon, NModal, type DropdownOption } from 'naive-ui
 import {
   CalendarEvent,
   FileText,
-  Home,
   ListCheck,
   Edit,
   Eye,
@@ -155,33 +154,22 @@ const activeWorkspaceKey = computed<WorkspaceNavigationKey>(() => {
 const activeWorkspaceLabel = computed(() => isHome.value ? t('home.title') : workspaceDisplayNames[activeWorkspaceKey.value])
 const workspacePickerOpen = ref(false)
 const workspacePickerTrigger = ref<ComponentPublicInstance | null>(null)
-const workspaceCards = computed(() => {
-  const cards = ([
-    { key: 'note', label: workspaceDisplayNames.note, icon: FileText },
-    { key: 'diary', label: workspaceDisplayNames.diary, icon: CalendarEvent },
-    { key: 'ledger', label: workspaceDisplayNames.ledger, icon: Wallet },
-    { key: 'board', label: workspaceDisplayNames.board, icon: LayoutGrid },
-  ] as const).filter(({ key }) => (
-    isWorkspaceNavigationAvailable(key, workspaceNavigationViewport.value)
-  ))
-  // Desktop already has the Home Logo action; mobile keeps its existing
-  // static/Zen Logo behavior and uses the shared picker to reach Home.
-  return phoneWorkspace.value
-    ? [{ key: 'home', label: t('home.title'), icon: Home } as const, ...cards]
-    : cards
-})
+const workspaceCards = computed(() => ([
+  { key: 'note', label: workspaceDisplayNames.note, icon: FileText },
+  { key: 'diary', label: workspaceDisplayNames.diary, icon: CalendarEvent },
+  { key: 'ledger', label: workspaceDisplayNames.ledger, icon: Wallet },
+  { key: 'board', label: workspaceDisplayNames.board, icon: LayoutGrid },
+] as const).filter(({ key }) => (
+  isWorkspaceNavigationAvailable(key, workspaceNavigationViewport.value)
+)))
 
-function isWorkspaceCardActive(key: WorkspaceNavigationKey | 'home'): boolean {
-  return isHome.value ? key === 'home' : key === activeWorkspaceKey.value
+function isWorkspaceCardActive(key: WorkspaceNavigationKey): boolean {
+  return !isHome.value && key === activeWorkspaceKey.value
 }
 
-function onWorkspaceSelect(key: WorkspaceNavigationKey | 'home'): void {
+function onWorkspaceSelect(key: WorkspaceNavigationKey): void {
   workspacePickerOpen.value = false
   if (isWorkspaceCardActive(key)) return
-  if (key === 'home') {
-    void router.push({ name: 'home' })
-    return
-  }
   if (key === 'board') {
     void router.push({ name: 'board' })
     return
@@ -874,6 +862,7 @@ function onBrandConstellationAfterLeave() {
 }
 
 function onBrandPointerEnter(event: PointerEvent) {
+  if (phoneWorkspace.value && !brandZenEligibility.value) return
   // Touch browsers may synthesize compatibility hover events after a tap.
   // Only a real hover-capable pointer can start the desktop gesture.
   if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
@@ -895,6 +884,7 @@ function onBrandPointerDown(event: PointerEvent) {
   // A fresh pointer sequence proves any still-pending compatibility-click
   // suppression belonged to the previous gesture, not this one.
   clearSuppressedBrandClick()
+  if (phoneWorkspace.value && !brandZenEligibility.value) return
   if (event.pointerType !== 'touch' || showBrandConstellation.value) return
   clearBrandHoverTimer()
   touchPointerId = event.pointerId
@@ -955,10 +945,6 @@ function onBrandClick(event: MouseEvent) {
     event.preventDefault()
     event.stopPropagation()
     clearSuppressedBrandClick()
-    return
-  }
-  if (phoneWorkspace.value) {
-    if (event.detail === 0 && brandZenEligibility.value) appShell?.zenModeBrandEntry?.value?.enter()
     return
   }
   void router.push('/')
@@ -1035,12 +1021,11 @@ onBeforeUnmount(() => {
   >
     <div :class="['navbar-inner', { container: !isWorkspace, 'full-width': isWorkspace }]">
       <NButton
-        v-if="!phoneWorkspace || brandZenEligibility"
         attr-type="button"
         text
         :bordered="false"
         class="brand"
-        :aria-label="t(phoneWorkspace ? 'nav.brand_zen' : 'nav.home')"
+        :aria-label="t('nav.home')"
         @pointerenter="onBrandPointerEnter"
         @pointerleave="onBrandPointerLeave"
         @pointerdown="onBrandPointerDown"
@@ -1057,10 +1042,6 @@ onBeforeUnmount(() => {
           <span class="brand-wordmark">Nuvyn</span>
         </span>
       </NButton>
-      <span v-else class="brand brand-content brand-static">
-        <BrandLogo class="brand-logo" :alt="t('nav.logo_alt')" :width="24" :height="24" />
-        <span class="brand-wordmark">Nuvyn</span>
-      </span>
       <!-- A single workspace entry opens the same picker at every viewport. -->
       <div v-if="isWorkspace" class="workspace-navigation">
         <NButton
@@ -1280,8 +1261,6 @@ onBeforeUnmount(() => {
         <AccountMenu
           v-if="isWorkspace"
           :username="props.username"
-          :ledger-exchange-available="isLedger"
-          @open-ledger-exchange="router.push({ name: 'ledger-import' })"
           :logout-busy="props.logoutBusy"
           :diary-unlocked="props.diaryUnlocked"
           :diary-lock-enabled="props.diaryLockEnabled"

@@ -292,8 +292,10 @@ test.describe('mobile Home', () => {
     const upcoming = page.locator('#home-upcoming-list')
     const composition = page.locator('.composition-scroll')
     await expect(upcoming.getByRole('listitem')).toHaveCount(5)
-    await expect(composition.locator('.composition-row')).toHaveCount(5)
-    await expect(composition.locator('.composition-row').last()).toBeInViewport({ ratio: 1 })
+    await expect(composition.locator('.composition-row')).toHaveCount(7)
+    await expect(composition.locator('.composition-row').nth(4)).toBeInViewport({ ratio: 1 })
+    await expect(composition.locator('.composition-row').last()).not.toBeInViewport()
+    await expect(composition).toHaveCSS('overflow-y', 'auto')
     const sizes = () => home.locator('.home-panel').evaluateAll(panels => panels.map(panel => panel.getBoundingClientRect().height))
     const home = page.locator('.home-page')
     await expect(home.locator('.home-panel-heading h2')).toHaveText(['即将发生', '预算', '支出构成'])
@@ -302,7 +304,7 @@ test.describe('mobile Home', () => {
     const screenshots = process.env.NUVYN_HOME_POLISH_SCREENSHOTS
     const verifyOneScreen = async () => {
       const [first, , last] = await sizes()
-      expect(first).toBeCloseTo(last!, 0)
+      expect(first).toBeLessThan(last!)
       expect(await home.evaluate(el => el.getBoundingClientRect().bottom)).toBeCloseTo(await page.evaluate(() => innerHeight), 0)
       expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
     }
@@ -315,11 +317,23 @@ test.describe('mobile Home', () => {
       await expect(page.getByRole('tooltip')).toHaveCount(0)
       if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-populated-${theme}.png` })
     }
-    for (const width of [320, 430, 600]) {
+    for (const width of [320, 370, 430, 600]) {
       await page.setViewportSize({ width, height: 760 })
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
       await expect(upcoming).toHaveCSS('overflow-y', 'auto')
       await expect(composition).toHaveCSS('mask-image', 'none')
+      await verifyOneScreen()
+      await expect(home.getByRole('region', { name: '支出构成', exact: true })).toBeInViewport({ ratio: 1 })
+      if (width === 370) {
+        expect(await upcoming.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+        expect(await composition.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+        if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-370x760-dark.png` })
+        await page.locator('.theme-toggle').click()
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+        await page.mouse.move(8, 45)
+        await expect(page.getByRole('tooltip')).toHaveCount(0)
+        if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-370x760-light.png` })
+      }
     }
     await page.locator('.home-upcoming-more').click()
     await expect(upcoming.getByRole('listitem')).toHaveCount(9)
@@ -330,13 +344,9 @@ test.describe('mobile Home', () => {
     await page.evaluate(() => scrollTo(0, 0))
     await verifyOneScreen()
     const more = home.getByRole('button', { name: '查看更多', exact: true })
-    // Both header controls use the same icon treatment; no full list dialog.
-    await expect(more).toHaveAttribute('aria-controls', 'home-expenses-list')
-    await expect(more.locator('svg')).toHaveCount(1)
-    await expect(more).toHaveCSS('width', '28px')
-    await more.click()
-    await expect(composition.locator('.composition-row')).toHaveCount(7)
+    // The complete composition is always rendered, with no View all action.
     await expect(more).toHaveCount(0)
+    await expect(composition.locator('.composition-row')).toHaveCount(7)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await composition.locator('.composition-row').last().scrollIntoViewIfNeeded()
     await expect(composition.locator('.composition-row').last()).toBeInViewport()
@@ -344,7 +354,7 @@ test.describe('mobile Home', () => {
     await verifyOneScreen()
     await page.mouse.move(8, 45)
     await expect(page.getByRole('tooltip')).toHaveCount(0)
-    if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-expanded-expenses.png` })
+    if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-scrolled-expenses.png` })
 
     // Fewer rows must not change panel geometry or leave the View all action.
     // Keep the same cycle while returning a small, internally consistent fixture.

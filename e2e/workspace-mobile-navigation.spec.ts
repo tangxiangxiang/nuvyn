@@ -21,9 +21,8 @@ async function expectWorkspacePicker(page: Page, current: string): Promise<void>
   expect(modalBounds!.x).toBeGreaterThanOrEqual(16)
   expect(modalBounds!.x + modalBounds!.width).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth) - 16)
   const cards = dialog.locator('.workspace-switcher-card')
-  const phone = await page.evaluate(() => matchMedia('(max-width: 600px)').matches)
-  await expect(cards).toHaveCount(phone ? 5 : 4)
-  await expect(dialog.getByTestId('workspace-switcher-home')).toHaveCount(phone ? 1 : 0)
+  await expect(cards).toHaveCount(4)
+  await expect(dialog.getByTestId('workspace-switcher-home')).toHaveCount(0)
   const columns = await dialog.locator('.workspace-switcher-grid').evaluate((grid) => (
     getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
   ))
@@ -165,7 +164,7 @@ test('workspace picker follows both theme palettes without changing its grid', a
   await page.locator('.theme-toggle').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await selector.click()
-  await expect(dialog.locator('.workspace-switcher-card')).toHaveCount(5)
+  await expect(dialog.locator('.workspace-switcher-card')).toHaveCount(4)
   await expect(dialog.locator('.workspace-switcher-grid')).toHaveCSS('display', 'grid')
 })
 

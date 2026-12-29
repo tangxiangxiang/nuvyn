@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { ArrowsLeftRight, Lock, Logout, Settings, User } from '@vicons/tabler'
+import { Lock, Logout, Settings, User } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 
 const props = withDefaults(defineProps<{
-  ledgerExchangeAvailable?: boolean
   username?: string | null
   logoutBusy?: boolean
   diaryUnlocked?: boolean
@@ -21,7 +20,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'open-settings': []
-  'open-ledger-exchange': []
   logout: []
   'lock-diary': []
 }>()
@@ -207,15 +205,6 @@ onBeforeUnmount(() => {
       >
         <NIcon class="account-menu-item-icon" aria-hidden="true"><Settings /></NIcon>
         <span>{{ t('activity.settings') }}</span>
-      </NButton>
-      <NButton
-        v-if="props.ledgerExchangeAvailable"
-        attr-type="button" size="small" text class="account-menu-item" role="menuitem" tabindex="-1"
-        :disabled="props.logoutBusy" data-testid="account-ledger-exchange"
-        @click="closeAccountMenu(true); emit('open-ledger-exchange')"
-      >
-        <NIcon class="account-menu-item-icon" aria-hidden="true"><ArrowsLeftRight /></NIcon>
-        <span>Import / Export</span>
       </NButton>
       <NButton
         v-if="props.diaryUnlocked && props.diaryLockEnabled"

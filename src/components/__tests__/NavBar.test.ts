@@ -1410,7 +1410,48 @@ describe('NavBar — workspace picker responsive availability', () => {
     useI18n().setLocale('zh')
   })
 
-  it('keeps one current-workspace entry and adds Home only on phones', async () => {
+  it.each([false, true])('uses the phone logo to go Home with Zen eligibility %s', async (canEnterZen) => {
+    const media = installWorkspaceCompactMediaQuery(true)
+    media.resize(true, true)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'home', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/note')
+    await router.isReady()
+    const enter = vi.fn(() => true)
+    const wrapper = mount(NavBar, {
+      props: { isVault: true },
+      global: {
+        plugins: [router],
+        provide: {
+          [AppShellContextKey as symbol]: {
+            settingsRequestTick: ref(0),
+            diaryCalendarVisible: ref(false),
+            zenModeBrandEntry: ref({ canEnter: () => canEnterZen, enter }),
+          },
+        },
+      },
+    })
+    try {
+      await wrapper.get('button.brand').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(enter).not.toHaveBeenCalled()
+      await wrapper.get('.mobile-workspace-selector').trigger('click')
+      await flushPromises()
+      expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
+      expect(document.body.querySelector('.workspace-switcher-card[aria-current="page"]')).toBeNull()
+    } finally {
+      wrapper.unmount()
+      media.restore()
+    }
+  })
+
+  it('keeps exactly four workspace cards at every viewport', async () => {
     const media = installWorkspaceCompactMediaQuery(true)
     const { wrapper } = mountNavBar()
     const assertWorkspacePicker = () => {
@@ -1429,8 +1470,8 @@ describe('NavBar — workspace picker responsive availability', () => {
     expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
     media.resize(true, true)
     await nextTick()
-    expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(5)
-    expect(document.body.querySelector('[data-testid="workspace-switcher-home"]')?.textContent?.trim()).toBe('Home')
+    expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
+    expect(document.body.querySelector('[data-testid="workspace-switcher-home"]')).toBeNull()
     media.resize(false)
     await nextTick()
     expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)

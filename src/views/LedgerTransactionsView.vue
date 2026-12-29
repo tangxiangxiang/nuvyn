@@ -142,7 +142,7 @@ const contextMenuItems = computed<readonly { action: TransactionContextMenuActio
 })
 
 const standardTypeOptions: SelectOption[] = [
-  { value: 'all', label: '全部类型' },
+  { value: 'all', label: '全部' },
   { value: 'income', label: '收入' },
   { value: 'expense', label: '支出' },
   { value: 'transfer', label: '转账' },
@@ -150,9 +150,6 @@ const standardTypeOptions: SelectOption[] = [
 function isBudgetType(type: unknown): type is 'budget-expense' | 'budget-excluded' {
   return type === 'budget-expense' || type === 'budget-excluded'
 }
-const typeOptions = computed(() => filterFrom.value && filterTo.value && isBudgetType(route.query.type)
-  ? [...standardTypeOptions, { value: 'budget-expense', label: '计入预算' }, { value: 'budget-excluded', label: '排除支出' }]
-  : standardTypeOptions)
 watch([filterFrom, filterTo], ([from, to]) => {
   if (isBudgetType(filterType.value) && (!from || !to)) filterType.value = 'expense'
 })
@@ -539,11 +536,6 @@ function amountKind(transaction: LedgerTransactionDto): string {
 
 function presentationKind(transaction: LedgerTransactionDto): string {
   return ledgerTransactionPresentationKind(transaction)
-}
-
-function filterTypeLabel(value: string): string {
-  if (value === 'budget-excluded') return '排除支出'
-  return value === 'all' ? '全部' : value === 'budget-expense' ? '计入预算' : typeLabel(value)
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -935,7 +927,7 @@ const visibleTransactionColumns = computed(() => {
       <div class="ledger-history-tools">
         <div class="ledger-type-switch" role="tablist" aria-label="类型" data-testid="ledger-filter-type-switch">
           <button
-            v-for="option in typeOptions"
+            v-for="option in standardTypeOptions"
             :key="String(option.value)"
             type="button"
             :class="['ledger-type-option', { 'is-active': filterType === option.value }]"
@@ -947,7 +939,7 @@ const visibleTransactionColumns = computed(() => {
           >
             <NIcon v-if="option.value !== 'all'" :size="15" aria-hidden="true"><component :is="transactionTypeIcon(String(option.value))" /></NIcon>
             <NIcon v-else :size="15" aria-hidden="true"><ArrowsVertical /></NIcon>
-            {{ filterTypeLabel(String(option.value)) }}
+            {{ option.label }}
           </button>
         </div>
         <div class="ledger-search-row">

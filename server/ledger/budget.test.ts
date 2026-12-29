@@ -38,15 +38,17 @@ describe('budget cycles', () => {
       openingBalanceMinor: 0, openingDate: '2024-01-01', currency: 'CNY' }), 'bank')
     const accountId = ledger.listAccounts(false)[0]!.id
     const categoryId = ledger.listCategories('expense', false)[0]!.id
-    const create = (amountMinor: number, key: string) => JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({
-      type: 'expense', accountId, categoryId, amountMinor, occurredAt: now, payee: key,
+    const phoneCategoryId = ledger.listCategories('expense', false)[1]!.id
+    const create = (amountMinor: number, key: string, selectedCategoryId = categoryId) => JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({
+      type: 'expense', accountId, categoryId: selectedCategoryId, amountMinor, occurredAt: now, payee: key,
     }), key).responseBodyJson)
     const daily = create(180000, 'daily')
-    const phone = create(400000, 'phone')
+    const phone = create(400000, 'phone', phoneCategoryId)
     const accounts = ledger.listAccounts(false)
     expect(budget.readCurrent()).toMatchObject({ spentMinor: 580000, remainingMinor: -280000 })
     const toggle = (id: string, expectedVersion: number, excludedFromBudget: boolean) =>
       ledger.patchTransaction(id, { expectedVersion, excludedFromBudget })
+    const beforeExclusion = budget.readCurrentExpenseOverview()!
     const updated = toggle(phone.id, 1, true)
     expect(updated).toMatchObject({ version: 2, excludedFromBudget: true, amountMinor: 400000, occurredAt: now })
     expect(toggle(phone.id, 2, true)).toEqual(updated)
@@ -57,8 +59,15 @@ describe('budget cycles', () => {
       remainingMinor: 120000, usagePercent: '60.00' })
     const overview = budget.readCurrentExpenseOverview()!
     expect(overview.budget).toEqual(current)
-    expect(overview.categories.map(row => row.amountMinor)).toEqual([580000])
-    expect(budget.readCurrentExpenses()?.totalMinor).toBe(580000)
+    expect(overview.categories).toMatchObject([{ categoryId, amountMinor: 180000 }])
+    expect(overview.snapshot).not.toBe(beforeExclusion.snapshot)
+    expect(() => budget.readCurrentExpenses(undefined, undefined, undefined, beforeExclusion.snapshot)).toThrow('Budget expense records have changed')
+    const detail = budget.readCurrentExpenses(undefined, undefined, undefined, overview.snapshot)!
+    expect(detail.totalMinor).toBe(180000)
+    expect(detail.rows.map(row => row.id)).toEqual([daily.id])
+    expect(detail.days.map(day => day.amountMinor)).toEqual([180000])
+    expect(budget.readCurrentExpenses(undefined, undefined, categoryId, overview.snapshot)?.rows.map(row => row.id)).toEqual([daily.id])
+    expect(budget.readCurrentExpenses(undefined, undefined, phoneCategoryId, overview.snapshot)).toMatchObject({ rows: [], totalMinor: 0, days: [] })
     const range = ledgerBudgetExpenseRange('2025-02-01', '2025-02-28', 'Asia/Shanghai')
     for (const [type, id] of [['budget-excluded', phone.id], ['budget-expense', daily.id]]) {
       const result = createLedgerProjections(repo).listTransactions(parseTransactionQuery({
@@ -68,10 +77,14 @@ describe('budget cycles', () => {
     }
     toggle(daily.id, 1, true)
     expect(budget.readCurrent()).toMatchObject({ spentMinor: 0, excludedMinor: 580000 })
+    expect(budget.readCurrentExpenseOverview()!.categories).toEqual([])
+    expect(budget.readCurrentExpenses()).toMatchObject({ rows: [], totalMinor: 0, days: [], nextCursor: null })
     ledger.excludeTransactionFromStatistics(daily.id)
     expect(budget.readCurrent()).toMatchObject({ spentMinor: 0, excludedMinor: 400000, actualExpenseMinor: 400000 })
     ledger.restoreTransactionToStatistics(daily.id)
     toggle(daily.id, 2, false)
+    expect(budget.readCurrentExpenseOverview()!.categories.map(row => row.amountMinor)).toEqual([180000])
+    expect(budget.readCurrentExpenses()?.rows.map(row => row.id)).toEqual([daily.id])
     const preview = budget.previewStartDay(20)
     budget.change({ kind: 'start-day', startDay: 20, previewToken: preview.previewToken })
     budget.change({ kind: 'default', amountMinor: 320000 })
