@@ -516,6 +516,7 @@ defineExpose({
 @media (max-width: 600px) {
   .ledger-deduction-button { padding-inline: 8px; font-size: .75rem; }
   .ledger-transfer-amount-grid { grid-template-columns: 1fr; }
-  .ledger-transfer-time-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  /* Keep the date readable and align both two-column rows to the same dividers. */
+  .ledger-form-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 }
 </style>

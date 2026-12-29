@@ -61,6 +61,8 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
       await page.goto('/ledger/budget')
       const modal = page.getByRole('dialog', { name: '预算设置' })
       await expect(modal).toContainText('实际总支出')
+      await expect(modal.locator('.budget-values dt').nth(1)).toHaveText('已支出')
+      await expect(modal.locator('.cycle-nav')).toContainText(initial.nextStart!.replaceAll('-', '.'))
       await page.screenshot({ path: info.outputPath('budget.png'), animations: 'disabled' })
       await modal.getByRole('link', { name: /排除支出/ }).click()
       await expect(page).toHaveURL(/type=budget-excluded/)

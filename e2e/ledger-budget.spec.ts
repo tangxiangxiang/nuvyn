@@ -9,8 +9,7 @@ test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440
 
 const budgetApi = '/api/ledger/budgets'
 const displayed = (date: string) => date.replaceAll('-', '.')
-const range = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(end)}`
-const homeRange = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(Temporal.PlainDate.from(end).add({ days: 1 }).toString())}`
+const range = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(Temporal.PlainDate.from(end).add({ days: 1 }).toString())}`
 
 test('legacy budget link opens settings and applying a start day immediately updates the current period', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
@@ -79,7 +78,7 @@ test('Home reflects the global start day in expense overview, details and histor
   try {
     await page.goto('/')
     const home = page.getByRole('region', { name: '预算', exact: true })
-    await expect(home).toContainText(homeRange(initial.cycle))
+    await expect(home).toContainText(range(initial.cycle))
     await page.screenshot({ path: testInfo.outputPath('cycle-home-before.png'), animations: 'disabled' })
     await home.getByRole('button', { name: '预算设置' }).click()
     const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
@@ -115,9 +114,9 @@ test('Home reflects the global start day in expense overview, details and histor
     await page.screenshot({ path: testInfo.outputPath('cycle-settings-after.png'), animations: 'disabled' })
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
-    await expect(home).toContainText(homeRange(current))
+    await expect(home).toContainText(range(current))
     releaseOld()
-    await expect(home).toContainText(homeRange(current))
+    await expect(home).toContainText(range(current))
     const overview = await (await request.get(budgetApi + '/current/overview')).json() as LedgerBudgetExpenseOverview
     expect(overview.budget.cycle).toEqual(current)
     expect(overview.categories.reduce((sum, row) => sum + row.amountMinor, 0)).toBe(overview.budget.spentMinor)
@@ -168,10 +167,10 @@ test('colliding independent budgets block reanchoring and remain selectable', as
     await page.getByText('每月 31 日', { exact: true }).click()
     await expect(form.getByRole('alert')).toContainText('落入同一个周期')
     await expect(form.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
-    await expect(form.getByRole('button', { name: '2027.02.28 — 2027.03.29' })).toBeVisible()
-    await expect(form.getByRole('button', { name: '2027.03.30 — 2027.04.29' })).toBeVisible()
+    await expect(form.getByRole('button', { name: '2027.02.28 — 2027.03.30' })).toBeVisible()
+    await expect(form.getByRole('button', { name: '2027.03.30 — 2027.04.30' })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('cycle-conflict-preview.png'), animations: 'disabled' })
-    await form.getByRole('button', { name: '2027.03.30 — 2027.04.29' }).click()
+    await form.getByRole('button', { name: '2027.03.30 — 2027.04.30' }).click()
     await expect(modal.getByRole('textbox', { name: '所选周期预算' })).toHaveValue('1200.00')
     expect((await (await request.get(budgetApi + '?cycleStart=' + feb.cycleStart)).json()).budgetMinor).toBe(0)
     expect((await (await request.get(budgetApi + '?cycleStart=' + mar.cycleStart)).json()).budgetMinor).toBe(120000)
@@ -211,7 +210,7 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     const home = page.getByRole('region', { name: '预算', exact: true })
     await expect(home.getByRole('heading', { name: '预算', exact: true })).toHaveText('预算')
-    await expect(home).toContainText(homeRange(budget.cycle))
+    await expect(home).toContainText(range(budget.cycle))
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]3,000/)
     const projects = page.getByRole('region', { name: '项目', exact: true })
     await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
@@ -273,6 +272,9 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
 test('rapid budget navigation only applies the newest period response', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const initial = await (await request.get(budgetApi)).json() as LedgerBudget
+  const nextResponse = await request.get(budgetApi + '?cycleStart=' + initial.nextStart)
+  expect(nextResponse.ok()).toBe(true)
+  const next = await nextResponse.json() as LedgerBudget
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
   let started!: () => void
@@ -292,9 +294,9 @@ test('rapid budget navigation only applies the newest period response', async ({
   try {
     await first
     await nav.getByRole('button', { name: '下一个预算周期' }).click()
-    await expect(nav).toContainText(displayed(initial.nextStart!))
+    await expect(nav).toContainText(range(next.cycle))
   } finally { release() }
-  await expect(nav).toContainText(displayed(initial.nextStart!))
+  await expect(nav).toContainText(range(next.cycle))
   await expect(nav).not.toContainText(displayed(initial.previousStart!))
 })
 

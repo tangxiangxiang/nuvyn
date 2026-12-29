@@ -34,6 +34,18 @@ for (const [width, theme] of [[1440, 'light'], [430, 'dark']] as const) {
       await expect(sheet.locator('.ledger-deduction-button')).toHaveCount(type === 'income' ? 1 : 0)
       await expect(sheet.locator('#ledger-transaction-payee')).toBeVisible()
       await expect(sheet.getByRole('combobox', { name: '转账类型' })).toHaveCount(type === 'transfer' ? 1 : 0)
+      const grids = await sheet.locator('.ledger-form-grid').evaluateAll(rows => rows.map(row =>
+        Array.from(row.children, el => {
+          const { left, right } = el.getBoundingClientRect()
+          return { left, right }
+        })
+      ))
+      expect(grids).toHaveLength(2)
+      expect(grids.every(row => row.length === 2)).toBe(true)
+      for (const column of [0, 1]) {
+        expect(Math.abs(grids[0]![column]!.left - grids[1]![column]!.left)).toBeLessThanOrEqual(1)
+        expect(Math.abs(grids[0]![column]!.right - grids[1]![column]!.right)).toBeLessThanOrEqual(1)
+      }
       await sheet.locator('#ledger-transaction-amount').fill('1072')
       if (type === 'transfer') {
         await selectOptionContaining(page, '转出账户', from.name)

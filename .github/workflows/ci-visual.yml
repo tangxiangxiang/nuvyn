@@ -1,0 +1,36 @@
+name: CI Visual
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: Run macOS visual baselines
+        run: node node_modules/@playwright/test/cli.js test e2e/markdown-visual.spec.ts --reporter=line,github
+      - name: Upload visual failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-evidence-macos
+          path: test-results
+          if-no-files-found: ignore

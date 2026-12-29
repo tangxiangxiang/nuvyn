@@ -1067,6 +1067,17 @@ const visibleTransactionColumns = computed(() => {
             <span class="ledger-statistics-excluded-count">已排除 {{ statisticsExcludedCount }} 笔</span>
           </template>
         </div>
+        <NSelect
+          v-if="phoneLayout"
+          class="ledger-mobile-pagination-size"
+          :value="tablePageSize"
+          :options="pageSizeOptions"
+          :disabled="loading"
+          :consistent-menu-width="false"
+          size="small"
+          aria-label="每页条数"
+          @update:value="changePageSize"
+        />
         <div class="ledger-pagination-controls">
           <NPagination
             :page="tablePage"
@@ -1076,7 +1087,7 @@ const visibleTransactionColumns = computed(() => {
             :disabled="loading"
             :page-slot="paginationPageSlot"
             :theme-overrides="{ selectWidthMedium: '104px' }"
-            show-size-picker
+            :show-size-picker="!phoneLayout"
             size="medium"
             @update:page="changeTablePage"
             @update:page-size="changePageSize"
@@ -1855,7 +1866,19 @@ const visibleTransactionColumns = computed(() => {
   .ledger-phone-transaction-account { flex: 1 1 0; min-width: 0; }
   .ledger-phone-transaction-time,
   .ledger-phone-transaction .ledger-transaction-amount { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .ledger-pagination-controls :deep(.n-pagination) { flex-wrap: wrap; }
+  .ledger-transaction-pagination {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 8px;
+    padding: 12px 16px;
+  }
+  .ledger-pagination-summary { min-width: 0; flex-wrap: wrap; }
+  .ledger-mobile-pagination-size { width: 104px; justify-self: end; }
+  .ledger-pagination-controls { grid-column: 1 / -1; min-width: 0; justify-content: center; }
+  .ledger-pagination-controls :deep(.n-pagination) { flex-wrap: wrap; justify-content: center; gap: 4px; }
+  .ledger-pagination-controls :deep(.n-pagination > *:not(:first-child)) { margin: 0; }
   .ledger-table-skeleton { min-width: 0; }
 }
 </style>

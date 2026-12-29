@@ -706,7 +706,7 @@ test('transaction page-size selection shows the full label across viewports', as
   await page.setViewportSize({ width: 1920, height: 908 })
   await page.goto('/ledger/transactions')
 
-  const picker = page.locator('.ledger-pagination-controls .n-select')
+  const picker = page.locator('.ledger-transaction-pagination .n-select')
   const label = picker.locator('.n-base-selection-input__content')
   await expect(label).toHaveText('25 / 页')
   await picker.click()
@@ -719,6 +719,23 @@ test('transaction page-size selection shows the full label across viewports', as
       const bounds = el.getBoundingClientRect()
       return el.scrollWidth <= el.clientWidth && bounds.left >= 0 && bounds.right <= window.innerWidth
     }), { message: `The full page-size label fits at ${width}px` }).toBe(true)
+    if (width <= 600) {
+      await expect(page.locator('.ledger-mobile-pagination-size')).toBeVisible()
+      await expect.poll(() => page.locator('.ledger-transaction-pagination').evaluate(footer => {
+        const meta = footer.querySelector('.ledger-pagination-summary')!.getBoundingClientRect()
+        const size = footer.querySelector('.ledger-mobile-pagination-size')!.getBoundingClientRect()
+        const pages = footer.querySelector('.n-pagination')!.getBoundingClientRect()
+        const outer = footer.getBoundingClientRect()
+        return {
+          sameRow: Math.abs(meta.top + meta.height / 2 - size.top - size.height / 2) <= 1,
+          noOverlap: meta.right <= size.left && Math.max(meta.bottom, size.bottom) < pages.top,
+          centered: Math.abs((pages.left + pages.right) / 2 - (outer.left + outer.right) / 2) <= 1,
+        }
+      })).toEqual({ sameRow: true, noOverlap: true, centered: true })
+    } else {
+      await expect(page.locator('.ledger-mobile-pagination-size')).toHaveCount(0)
+      await expect(page.locator('.ledger-pagination-controls .n-select')).toBeVisible()
+    }
   }
 })
 

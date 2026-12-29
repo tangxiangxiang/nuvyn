@@ -137,15 +137,16 @@ origin interpolation before running the packaged smoke.
 
 ## CI Lanes
 
-The workflow runs static checks, unit tests, History integration, Recovery
-integration, the Draft Store browser suite, and the `e2e-application`
-application browser suite on Ubuntu with Node.js 24. The application
-browser suite is split into four Playwright shards; its config keeps
+The independent core and browser workflows run static checks, unit tests,
+History and Recovery integration, Draft Store, and the `e2e-application`
+browser suite on Ubuntu with Node.js 24. The application browser suite is split
+into six Playwright shards; its config keeps
 `workers: 1` because the tests share one server generation, Vault, and browser
 persistence within a shard.
 
-An independent compatibility matrix runs only `test:platform-smoke` on Ubuntu
-Node.js 22, Windows Node.js 24, and macOS Node.js 24. Dedicated authentication,
+An independent compatibility matrix runs `test:platform-smoke` and native
+migration, export, supervised lifecycle and reset regression checks on Ubuntu
+Node.js 22, Windows Node.js 24, and macOS Intel Node.js 24. Dedicated authentication,
 macOS visual, tags-scale, and Docker smoke jobs remain separate. No critical
 lane disables checks, widens global timeouts, or uses `continue-on-error`.
 
