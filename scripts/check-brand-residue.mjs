@@ -2,6 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const forbidden = ['do', 'cus'].join('').toLowerCase()
+// The pinned third-party catalog contains the legitimate name of a dinosaur.
+// Ignore only that complete keyword in this one generated metadata file.
+const emojiCatalog = 'src/features/diary/generated/fluentEventEmojiCatalog.ts'
+const dinosaurKeyword = new RegExp('\\bdiplo' + forbidden + '\\b', 'gi')
 const trackedPaths = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
   .split('\0')
   .filter(Boolean)
@@ -11,7 +15,8 @@ const contentMatches = []
 
 for (const filePath of trackedPaths) {
   const content = readFileSync(filePath, 'utf8')
-  if (content.toLowerCase().includes(forbidden)) contentMatches.push(filePath)
+  const checkedContent = filePath === emojiCatalog ? content.replace(dinosaurKeyword, '') : content
+  if (checkedContent.toLowerCase().includes(forbidden)) contentMatches.push(filePath)
 }
 
 if (pathMatches.length || contentMatches.length) {
