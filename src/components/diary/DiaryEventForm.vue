@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { NCheckbox, NInput, NPopover, NSelect } from 'naive-ui'
 import { lunarDayLabel, lunarMonthLabel, lunarOccurrenceInYear, lunarToSolar, nextLunarOccurrence, solarToLunar, type ChineseEventDateRule, type EventDateRule } from '../../../shared/lunarCalendar'
 import { birthdayAgeAt, birthdayPersonName, civilDate, dayDistance, displayEventTitle, nextOccurrence, type EventFields } from '../../../shared/diaryLife'
 import { useConfirm } from '../../composables/useConfirm'
-import { EVENT_EMOJI, eventEmojiSource } from '../../features/diary/eventEmoji'
+import { eventEmojiSource } from '../../features/diary/eventEmoji'
 import DiaryDatePicker from './DiaryDatePicker.vue'
+
+const DiaryEventEmojiPicker = defineAsyncComponent(() => import('./DiaryEventEmojiPicker.vue'))
 
 const value = defineModel<EventFields>({ required: true })
 const props = defineProps<{ today: string; isEditing?: boolean; legacySchedule?: boolean }>()
@@ -788,7 +790,7 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
       <div class="event-advanced-content">
         <div class="event-emoji-setting">
           <span>自定义 Emoji</span>
-          <NPopover v-model:show="emojiPickerOpen" trigger="click" placement="left-start" :show-arrow="false" raw>
+          <NPopover v-model:show="emojiPickerOpen" trigger="click" placement="top-end" :show-arrow="false" raw>
             <template #trigger>
               <button
                 type="button"
@@ -801,18 +803,8 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
                 <span v-else aria-hidden="true">{{ value.emoji }}</span>
               </button>
             </template>
-            <div class="event-emoji-picker" role="group" aria-label="可选 Emoji">
-              <button
-                v-for="icon in EVENT_EMOJI"
-                :key="icon.asset"
-                type="button"
-                :aria-label="icon.name"
-                :aria-pressed="value.emoji === icon.glyph"
-                @click="value.emoji = icon.glyph; emojiPickerOpen = false"
-              >
-                <img :src="'/emoji/event-' + icon.asset + '.svg'" alt="">
-              </button>
-            </div>
+            <DiaryEventEmojiPicker v-if="emojiPickerOpen" :selected="value.emoji"
+              @select="value.emoji = $event; emojiPickerOpen = false" />
           </NPopover>
         </div>
         <NCheckbox v-if="!isPeriod" v-model:checked="value.showCountdown">显示倒数日</NCheckbox>
@@ -871,8 +863,7 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
   color: var(--text);
 }
 .event-type-picker button:focus-visible,
-.event-emoji-trigger:focus-visible,
-.event-emoji-picker button:focus-visible {
+.event-emoji-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -894,30 +885,6 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
 .event-emoji-trigger:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .event-emoji-trigger img { width: 27px; height: 27px; object-fit: contain; }
 .event-emoji-trigger > span { font-size: 24px; line-height: 1; }
-.event-emoji-picker {
-  display: grid;
-  grid-template-columns: repeat(3, 42px);
-  gap: 5px;
-  padding: 8px;
-  border: 1px solid var(--border, #8884);
-  border-radius: 12px;
-  background: var(--bg, #fff);
-  box-shadow: 0 12px 28px rgb(24 31 52 / 14%);
-}
-.event-emoji-picker button {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
-  cursor: pointer;
-}
-.event-emoji-picker button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
-.event-emoji-picker button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.event-emoji-picker img { width: 26px; height: 26px; object-fit: contain; }
 .event-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .event-field > span { color: var(--text-muted, #6b7280); font-size: 13px; }
 .event-field small { margin-inline-start: 4px; font-size: inherit; }

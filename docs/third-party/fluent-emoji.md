@@ -128,8 +128,9 @@ not copied from their text pointers. The Alarm Clock SHA-256 is
 256×256 and has 72 frames at approximately 24 fps.
 
 Diary Reborn event presets use unchanged SVGs from the same pinned revision
-and MIT license. Presets never determine an event's category. Other user-entered
-Emoji use the platform glyph renderer without loading remote resources.
+and MIT license. Presets never determine an event's category. The full Color
+SVG catalog extends custom event Emoji; unsupported glyphs still use the platform
+glyph renderer without loading remote resources.
 
 | Bundled asset | Upstream Color SVG |
 | --- | --- |
@@ -142,3 +143,34 @@ Emoji use the platform glyph renderer without loading remote resources.
 | `event-goal.svg` | `assets/Bullseye/Color/bullseye_color.svg` |
 | `event-work.svg` | `assets/Briefcase/Color/briefcase_color.svg` |
 | `event-health.svg` | `assets/Hospital/Color/hospital_color.svg` |
+
+### Complete event Emoji catalog
+
+The complete pinned Color SVG set contains 1,595 base entries in nine groups and
+3,145 glyphs including the upstream skin-tone variants. Each file in
+`public/emoji/fluent/` is the original unmodified Microsoft Color SVG, named by
+its Unicode scalar sequence separated by `-` (emoji presentation selectors FE0F
+are omitted from file names). The existing nine event presets retain their
+original glyphs and asset URLs. No 3D, Flat or High Contrast duplicates are
+included. All assets are served locally, with no runtime upstream requests.
+
+Chinese search names and keywords come from Unicode CLDR JSON 48.0.0
+([source](https://github.com/unicode-org/cldr-json/tree/48.0.0/cldr-json)), used
+under Unicode License V3 (`public/emoji/CLDR-LICENSE.txt`). The English names,
+keywords, Unicode sequences and groups come from the pinned Fluent metadata.
+The compact glyph index is shared with existing event renderers; the larger
+search catalog is loaded only when the picker opens. The picker renders virtual
+rows and lazily loads visible SVGs. Events still persist the original single
+Unicode grapheme, with no schema or data migration.
+
+To regenerate, check out the pinned Microsoft revision, obtain the pinned CLDR
+`cldr-annotations-full/annotations/zh/annotations.json`,
+`cldr-annotations-derived-full/annotationsDerived/zh/annotations.json` and root
+`LICENSE` files, then run:
+
+```sh
+node scripts/generate-fluent-event-emoji.mjs <fluent-checkout> <zh-annotations.json> <zh-derived-annotations.json> <CLDR-LICENSE>
+```
+
+The generator verifies the upstream revision, CLDR SHA-256 values, one-to-one
+normalized glyph/asset mapping, valid single graphemes and the expected count.
