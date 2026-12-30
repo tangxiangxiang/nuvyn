@@ -734,10 +734,10 @@ export function createLedgerProjections(
 
     const nowMs = captureNow()
     const nowExclusive = exclusiveInstant(nowMs)
-    const pointCount = range <= 30 ? range : 12
+    // Retain every local day: sparse sampling can hide entire borrowing/repayment cycles.
     const calendarPoints = calendarDayPointsForInstant(
       range,
-      pointCount,
+      range,
       nowMs,
       settings.timezone,
     )

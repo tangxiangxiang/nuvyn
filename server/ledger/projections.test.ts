@@ -1349,7 +1349,7 @@ describe('Ledger Account Detail projections', () => {
         ...(index === 2 ? { type: 'loan', nature: 'liability' } : {}),
       })
       const trend = fixture.projections.getAccountBalanceTrend(target.id, range)
-      expect(trend.points).toHaveLength(range <= 30 ? range : 12)
+      expect(trend.points).toHaveLength(range)
       expect(trend.points[0]?.date).toBe({ 7: '2024-02-24', 30: '2024-02-01', 90: '2023-12-03', 365: '2023-03-03' }[range])
       expect(trend.points.at(-1)).toMatchObject({ date: '2024-03-01', timestamp: now })
       for (const point of trend.points) {
@@ -1358,6 +1358,36 @@ describe('Ledger Account Detail projections', () => {
         )
       }
     }
+  })
+
+  it.each([90, 365] as const)('preserves short-lived liability balances in the %s-day trend', (range) => {
+    const now = Date.parse('2026-12-30T09:00:00+08:00')
+    const fixture = freshFixture('Asia/Shanghai', now)
+    const liability = account(fixture, 'short-lived-liability', {
+      name: 'Short-lived liability', type: 'other', nature: 'liability',
+      openingDate: '2026-10-15', openingBalanceMinor: 0,
+    })
+    const asset = account(fixture, 'short-lived-payment-source', { openingBalanceMinor: 10_000 })
+    const expenseCategory = firstCategory(fixture, 'expense')
+    for (const [date, amountMinor] of [['2026-11-15', 2_500], ['2026-11-16', 3_500]] as const) {
+      transaction(fixture, `short-lived-expense-${date}`, {
+        type: 'expense', accountId: liability.id, categoryId: expenseCategory.id, amountMinor,
+        occurredAt: Date.parse(`${date}T12:00:00+08:00`),
+      })
+    }
+    transaction(fixture, 'short-lived-repayment', {
+      type: 'transfer', transferKind: 'repayment', fromAccountId: asset.id, toAccountId: liability.id,
+      amountMinor: 6_000, occurredAt: Date.parse('2026-11-17T12:00:00+08:00'),
+    })
+    const trend = fixture.projections.getAccountBalanceTrend(liability.id, range)
+    expect(trend.points).toHaveLength(range)
+    const balances = new Map(trend.points.map((point) => [point.date, point.balanceMinor]))
+    expect(balances.get('2026-10-14')).toBeNull()
+    expect(balances.get('2026-11-14')).toBe(0)
+    expect(balances.get('2026-11-15')).toBe(2_500)
+    expect(balances.get('2026-11-16')).toBe(6_000)
+    expect(balances.get('2026-11-17')).toBe(0)
+    expect(trend.points.at(-1)).toMatchObject({ timestamp: now, balanceMinor: 0 })
   })
 
   it('shows the opening-day balance, actual zero and archived history using the wealth cutoff semantics', () => {

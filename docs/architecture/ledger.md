@@ -227,7 +227,7 @@ Ledger Exchange v1 provides an owner-only, read-only `GET /api/ledger/exchange-e
 
 ### 历史资产趋势
 
-单账户余额趋势在每个采样点按 Ledger 本地日期判断账户是否已到期初日期。期初日期之前返回 `balanceMinor: null`，真实零余额返回 `0`。历史点取本地日末，今天取请求捕获时刻，包含当时已生效的交易。当前账户余额采用已有的全量有效交易口径，允许与趋势在处理未来期初或未来交易时不同。余额趋势 API 的路径、范围及采样数量保持原样，JSON v1 分析导出不受影响。
+单账户余额趋势在每个采样点按 Ledger 本地日期判断账户是否已到期初日期。期初日期之前返回 `balanceMinor: null`，真实零余额返回 `0`。历史点取本地日末，今天取请求捕获时刻，包含当时已生效的交易。当前账户余额采用已有的全量有效交易口径，允许与趋势在处理未来期初或未来交易时不同。余额趋势 API 的路径和范围不变，7、30、90、365 天均逐日返回余额点，避免漏掉两次采样之间已经发生并结清的资金变化。图表仅限制横轴标签数量，JSON v1 分析导出不受影响。
 
 Owner-only `GET /api/ledger/wealth-trend?months=12&anchorDate=YYYY-MM-DD` 复用趋势参数校验和 Ledger 时区。响应包含币种、精度、时区、实际 anchor 与连续月份的数据点。每点包含 `month`、含该毫秒的 `asOf`、`isPartial`、`hasData` 及三项 minor-unit 金额。已结束月份截止到下月开始前一毫秒，当前月截止到请求捕获的时刻，历史月中 anchor 截止到该 Ledger 本地日结束。账户在 Ledger 期初日期进入投影。尚无任何账户的月份返回 `hasData: false` 及三个 `null`，有账户的真实零余额则返回整数零。
 
