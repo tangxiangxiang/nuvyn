@@ -41,6 +41,11 @@ test('Ledger transaction entry remains keyboard-usable in a narrow viewport', as
 
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toBeHidden()
+  const history = page.getByRole('link', { name: '交易记录' })
+  await expect(history).toHaveAttribute('href', '/ledger/transactions')
+  await expect(page.getByTestId('ledger-dashboard-accounts').getByRole('link', { name: '查看全部' })).toHaveAttribute('href', '/ledger/accounts')
+  await history.click()
+  await expect(page).toHaveURL(/\/ledger\/transactions$/)
 })
 
 test.describe('Chinese period picker labels', () => {

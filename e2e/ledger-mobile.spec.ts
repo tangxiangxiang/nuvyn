@@ -192,6 +192,10 @@ test('phone history fits long names and can exclude and restore statistics from 
     expect(bounds[2]!.right).toBeLessThanOrEqual(viewport.width)
     await expect(compact).toBeVisible()
     await expect(page.getByTestId('ledger-transaction-list')).toHaveCount(0)
+    const searchBounds = (await page.locator('.ledger-search-input').boundingBox())!
+    const sortBounds = (await page.getByRole('button', { name: '交易排序' }).boundingBox())!
+    expect(Math.abs(sortBounds.height - searchBounds.height)).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(sortBounds.y - searchBounds.y)).toBeLessThanOrEqual(0.5)
     const amount = (await row.locator('.ledger-transaction-amount').boundingBox())!
     expect(amount.x + amount.width).toBeLessThanOrEqual(viewport.width)
     expect(await categoryLabel.evaluate((element) => element.getBoundingClientRect().right)).toBeLessThan(

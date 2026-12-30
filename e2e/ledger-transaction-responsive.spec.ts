@@ -724,14 +724,15 @@ test('transaction page-size selection shows the full label across viewports', as
       await expect.poll(() => page.locator('.ledger-transaction-pagination').evaluate(footer => {
         const meta = footer.querySelector('.ledger-pagination-summary')!.getBoundingClientRect()
         const size = footer.querySelector('.ledger-mobile-pagination-size')!.getBoundingClientRect()
-        const pages = footer.querySelector('.n-pagination')!.getBoundingClientRect()
+        const pages = footer.querySelector('.ledger-mobile-page-navigation')!.getBoundingClientRect()
         const outer = footer.getBoundingClientRect()
         return {
-          sameRow: Math.abs(meta.top + meta.height / 2 - size.top - size.height / 2) <= 1,
-          noOverlap: meta.right <= size.left && Math.max(meta.bottom, size.bottom) < pages.top,
-          centered: Math.abs((pages.left + pages.right) / 2 - (outer.left + outer.right) / 2) <= 1,
+          sameRow: Math.abs(meta.top + meta.height / 2 - size.top - size.height / 2) <= 1
+            && Math.abs(pages.top + pages.height / 2 - size.top - size.height / 2) <= 1,
+          noOverlap: meta.right <= pages.left && pages.right <= size.left,
+          inside: meta.left >= outer.left && size.right <= outer.right,
         }
-      })).toEqual({ sameRow: true, noOverlap: true, centered: true })
+      })).toEqual({ sameRow: true, noOverlap: true, inside: true })
     } else {
       await expect(page.locator('.ledger-mobile-pagination-size')).toHaveCount(0)
       await expect(page.locator('.ledger-pagination-controls .n-select')).toBeVisible()

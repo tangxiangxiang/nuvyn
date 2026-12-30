@@ -612,17 +612,20 @@ describe('Ledger live transaction history workspace', () => {
       page: { nextCursor: null, total: 11 },
     })
     const wrapper = await mountView()
-    const pagination = wrapper.getComponent(NPagination)
-    expect(pagination.props('pageSize')).toBe(10)
+    expect(getNaiveSelect(wrapper, '每页条数').props('value')).toBe(10)
+    expect(wrapper.get('.ledger-mobile-page-position').text()).toBe('1/2')
+    expect(wrapper.get('button[aria-label="上一页"]').attributes('disabled')).toBeDefined()
     expect(api.listLedgerTransactions).toHaveBeenLastCalledWith({ type: 'all', limit: 10 })
 
-    await pagination.vm.$emit('update:page', 2)
+    await wrapper.get('button[aria-label="下一页"]').trigger('click')
     await flushPromises()
     expect(api.listLedgerTransactions).toHaveBeenLastCalledWith({ type: 'all', limit: 10, offset: 10 })
+    expect(wrapper.get('.ledger-mobile-page-position').text()).toBe('2/2')
+    expect(wrapper.get('button[aria-label="下一页"]').attributes('disabled')).toBeDefined()
 
-    await wrapper.getComponent(NPagination).vm.$emit('update:pageSize', 5)
+    await getNaiveSelect(wrapper, '每页条数').vm.$emit('update:value', 5)
     await flushPromises()
-    expect(wrapper.getComponent(NPagination).props('page')).toBe(1)
+    expect(wrapper.get('.ledger-mobile-page-position').text()).toBe('1/3')
     expect(api.listLedgerTransactions).toHaveBeenLastCalledWith({ type: 'all', limit: 5 })
   })
 

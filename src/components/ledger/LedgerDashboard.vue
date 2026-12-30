@@ -545,7 +545,7 @@ onBeforeUnmount(() => {
         <p v-if="store.settings.value">{{ store.settings.value.baseCurrency }} · {{ store.settings.value.timezone }}</p>
       </div>
       <NFlex class="ledger-dashboard-actions" align="center" :wrap="true" :size="10">
-        <RouterLink class="ledger-secondary-button" :to="{ name: 'ledger-accounts' }">管理账户</RouterLink>
+        <RouterLink class="ledger-secondary-button" :to="{ name: 'ledger-transactions' }">交易记录</RouterLink>
         <NButton class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="!store.activeAccounts.value.length" data-testid="ledger-record-button" @click="emit('record')">＋ 记一笔</NButton>
       </NFlex>
     </header>

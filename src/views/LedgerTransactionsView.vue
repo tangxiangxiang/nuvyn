@@ -24,7 +24,7 @@ import {
   type SelectGroupOption,
   type SelectOption,
 } from 'naive-ui'
-import { ArrowsSort, ArrowsVertical, Calendar, Check, Search, Tag, Wallet } from '@vicons/tabler'
+import { ArrowsSort, ArrowsVertical, Calendar, Check, ChevronLeft, ChevronRight, Search, Tag, Wallet } from '@vicons/tabler'
 import { Temporal } from '@js-temporal/polyfill'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -67,7 +67,7 @@ const phoneLayout = useMediaQuery('(max-width: 600px)')
 const phoneAccountMenuProps = { class: 'ledger-phone-account-menu ledger-scroll-scope', style: { width: 'min(280px, calc(100vw - 64px))' } }
 const compactTableScroll = useMediaQuery('(max-width: 720px)')
 const tabletTable = useMediaQuery('(min-width: 601px) and (max-width: 1199px)')
-const paginationPageSlot = computed(() => phoneLayout.value ? 3 : compactTableScroll.value ? 5 : 7)
+const paginationPageSlot = computed(() => compactTableScroll.value ? 5 : 7)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   bookkeepingDraft, bookkeepingOpen, closeBookkeeping, finishBookkeeping,
@@ -1067,6 +1067,17 @@ const visibleTransactionColumns = computed(() => {
             <span class="ledger-statistics-excluded-count">已排除 {{ statisticsExcludedCount }} 笔</span>
           </template>
         </div>
+        <div v-if="phoneLayout" class="ledger-mobile-page-navigation" role="group" aria-label="交易分页">
+          <NButton quaternary :bordered="false" size="small" attr-type="button" aria-label="上一页"
+            :disabled="loading || tablePage <= 1" @click="changeTablePage(tablePage - 1)">
+            <template #icon><NIcon :size="16" aria-hidden="true"><ChevronLeft /></NIcon></template>
+          </NButton>
+          <span class="ledger-mobile-page-position" aria-live="polite">{{ tablePage }}/{{ tablePageCount }}</span>
+          <NButton quaternary :bordered="false" size="small" attr-type="button" aria-label="下一页"
+            :disabled="loading || tablePage >= tablePageCount" @click="changeTablePage(tablePage + 1)">
+            <template #icon><NIcon :size="16" aria-hidden="true"><ChevronRight /></NIcon></template>
+          </NButton>
+        </div>
         <NSelect
           v-if="phoneLayout"
           class="ledger-mobile-pagination-size"
@@ -1078,7 +1089,7 @@ const visibleTransactionColumns = computed(() => {
           aria-label="每页条数"
           @update:value="changePageSize"
         />
-        <div class="ledger-pagination-controls">
+        <div v-else class="ledger-pagination-controls">
           <NPagination
             :page="tablePage"
             :page-size="tablePageSize"
@@ -1087,7 +1098,7 @@ const visibleTransactionColumns = computed(() => {
             :disabled="loading"
             :page-slot="paginationPageSlot"
             :theme-overrides="{ selectWidthMedium: '104px' }"
-            :show-size-picker="!phoneLayout"
+            show-size-picker
             size="medium"
             @update:page="changeTablePage"
             @update:page-size="changePageSize"
@@ -1829,7 +1840,7 @@ const visibleTransactionColumns = computed(() => {
   .ledger-filter-select-card { padding-inline: 0; }
   .ledger-filter-icon { display: none; }
   .ledger-history-tools .ledger-search-row { gap: 8px; }
-  .ledger-phone-sort { flex: none; width: 36px; height: 32px; padding: 0; }
+  .ledger-phone-sort { flex: none; align-self: stretch; width: 36px; height: auto; padding: 0; }
   .ledger-phone-transactions { min-width: 0; margin: 0; padding: 0; list-style: none; }
   .ledger-phone-transactions li + li { border-top: 1px solid var(--ledger-divider); }
   .ledger-phone-transaction {
@@ -1868,17 +1879,17 @@ const visibleTransactionColumns = computed(() => {
   .ledger-phone-transaction .ledger-transaction-amount { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ledger-transaction-pagination {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto minmax(104px, 1fr);
     align-items: center;
-    column-gap: 10px;
-    row-gap: 8px;
-    padding: 12px 16px;
+    column-gap: 4px;
+    padding: 10px 12px;
   }
-  .ledger-pagination-summary { min-width: 0; flex-wrap: wrap; }
+  .ledger-pagination-summary { min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; }
+  .ledger-pagination-summary-separator { display: none; }
   .ledger-mobile-pagination-size { width: 104px; justify-self: end; }
-  .ledger-pagination-controls { grid-column: 1 / -1; min-width: 0; justify-content: center; }
-  .ledger-pagination-controls :deep(.n-pagination) { flex-wrap: wrap; justify-content: center; gap: 4px; }
-  .ledger-pagination-controls :deep(.n-pagination > *:not(:first-child)) { margin: 0; }
+  .ledger-mobile-page-navigation { display: flex; align-items: center; justify-content: center; gap: 2px; }
+  .ledger-mobile-page-navigation :deep(.n-button) { width: 28px; padding: 0; }
+  .ledger-mobile-page-position { color: var(--text-h); font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ledger-table-skeleton { min-width: 0; }
 }
 </style>
